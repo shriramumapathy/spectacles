@@ -1,4 +1,4 @@
-"""Which words, in which language, by which voice."""
+"""Which words, by which voice."""
 
 import os
 import time
@@ -7,12 +7,6 @@ import unicodedata
 from . import hearing
 
 RATE = 16000
-EUROPEAN = set("bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro ru sk sl es sv uk".split())
-MARKED = ("european", "hindi", "tamil")         # models that say when each word was spoken
-CHECK = 5               # seconds of speech that are enough to tell the language
-RECHECK = 60            # seconds of speech between checks of the language
-ROOM = 3_000_000        # kB of free memory needed to keep both models loaded
-
 SAME_VOICE = 0.33       # average likeness, from 0 to 1, at which two groups of pieces are one voice
 PERHAPS = 0.25          # likeness at which a short one is probably that voice
 PAUSE, GOES_ON = 1.2, 0.10      # after a pause shorter than this, a little more likely the same person
@@ -64,9 +58,9 @@ def unlooped(text):
 class Alphabet:
     """Notices a line that suddenly comes out in another alphabet."""
 
-    def __init__(self, language="auto"):
+    def __init__(self):
         self.usual = {"LATIN"}
-        code = language if language != "auto" else (os.environ.get("LC_ALL") or os.environ.get("LANG") or "")[:2]
+        code = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "")[:2]
         self.usual |= {{"ru": "CYRILLIC", "uk": "CYRILLIC", "bg": "CYRILLIC", "el": "GREEK"}.get(code, "LATIN")}
         self.seen = []
         self.held = None
@@ -241,181 +235,84 @@ class Voices:
                 self.letters.update((n, near[1] + "?" if near[0] >= PERHAPS else "") for n in pieces)
 
 
-def _free_memory():
-    try:
-        with open("/proc/meminfo") as file:
-            return int(file.read().split("MemAvailable:")[1].split()[0])
-    except (OSError, IndexError, ValueError):
-        return 0
-
-
 class Words:
-    """Turns speech into text, with the model that suits the language."""
+    """Turns speech into text, with the built-in model or one of the user's own."""
 
-    def __init__(self, so, have, speech="auto", language="auto"):
-        self.so, self.have = so, have
-        self.models = {}
-        self.tight = False                      # too little memory to keep several models
-        self.choose(speech, language)
+    def __init__(self, so, own=None):
+        self.marks = []                 # (seconds, piece of a word) of the last text, if known
+        files = hearing.files(own or hearing.part(hearing.BUILT_IN))
+        self.kind = hearing.kind(files)
+        if not self.kind:
+            raise hearing.HearingError(f"There is no speech model that can be used in {own or 'the plugin folder'}.")
+        self.model = self._load(so.OfflineRecognizer, files, "" if own else "nemo_transducer")
 
-    def choose(self, speech, language):
-        """Settle on a model, or on listening for the language first. Loaded models are kept if still of use."""
-        have = self.have
-        if language != getattr(self, "language", language):
-            self.models.pop("world", None)      # it is loaded for one language
-        self.language = language
-        self.pick = speech if speech in have else None
-        if not self.pick and language != "auto":
-            self.pick = self._best(language)
-        if not self.pick and not ("world" in have and len(have) > 1):
-            self.pick = have[0]                 # only the world model can tell languages apart
-        self.fixed = self.pick is not None      # nothing to choose between
-        self.quick = have[0]                    # for when there is no time to listen for the language
-        self.both = "european" in have and "world" in have
-        self.marks = []                         # (seconds, piece of a word) of the last text, if known
-        self.new = False                        # another video began, so check soon
-        self.used = None                        # the model behind the last text
-        self.doubt = 0
-        self.spoken = 0.0                       # seconds since the language was last checked
-        first = [self.pick] if self.pick else ["world", self.quick]
-        for name in set(self.models) - set(first):
-            del self.models[name]
-        for name in first:
-            self.model(name)                    # load now, not in the middle of the first sentence
+    def _load(self, make, files, model_type):
+        tokens = files["tokens"]
+        if self.kind == "whisper":
+            return make.from_whisper(encoder=files["encoder"], decoder=files["decoder"], tokens=tokens,
+                                     num_threads=2, language="")
+        if self.kind == "ctc":
+            return make.from_nemo_ctc(model=files["model"], tokens=tokens, num_threads=2)
+        return make.from_transducer(encoder=files["encoder"], decoder=files["decoder"], joiner=files["joiner"],
+                                    tokens=tokens, model_type=model_type, num_threads=2)
 
-    def _best(self, language):
-        """The model for a language, or None if there is none for it."""
-        own = hearing.OWN.get(language)
-        wanted = ("european", "world") if language in EUROPEAN else (own, "world")
-        return next((name for name in wanted if name in self.have), None)
-
-    def model(self, name):
-        if name not in self.models:
-            if self.models and _free_memory() < ROOM:
-                self.models.clear()
-                self.tight = True
-            self.models[name] = self._load(name)
-        return self.models[name]
-
-    def _load(self, name):
-        part, make = hearing.part, self.so.OfflineRecognizer
-        if name == "english":
-            return make.from_moonshine(
-                preprocessor=part("english", "preprocess.onnx"), encoder=part("english", "encode.int8.onnx"),
-                uncached_decoder=part("english", "uncached_decode.int8.onnx"),
-                cached_decoder=part("english", "cached_decode.int8.onnx"),
-                tokens=part("english", "tokens.txt"), num_threads=1)
-        if name == "european":
-            return make.from_transducer(
-                encoder=part(name, "encoder.int8.onnx"), decoder=part(name, "decoder.int8.onnx"),
-                joiner=part(name, "joiner.int8.onnx"), tokens=part(name, "tokens.txt"),
-                model_type="nemo_transducer", num_threads=2)
-        if name in hearing.FILES:
-            return make.from_nemo_ctc(model=part(name, "model.int8.onnx"), tokens=part(name, "tokens.txt"),
-                                      num_threads=2)
-        size = "small" if name == "world" else "base"
-        return make.from_whisper(
-            encoder=part(name, f"{size}-encoder.int8.onnx"), decoder=part(name, f"{size}-decoder.int8.onnx"),
-            tokens=part(name, f"{size}-tokens.txt"), num_threads=2,
-            language="" if self.language == "auto" else self.language)
-
-    def run(self, name, samples):
-        """Returns (text, language), and leaves the time of every token in self.marks."""
-        text, language = self._run(name, samples)
-        if name in MARKED and len(samples) > ENOUGH * RATE and len(text.split()) < 2:
+    def run(self, samples):
+        """Returns the text, and leaves the time of every token in self.marks."""
+        text = self._run(samples)
+        if self.kind != "whisper" and len(samples) > ENOUGH * RATE and len(text.split()) < 2:
             # Depending on where exactly a clip is cut, these models can miss all of it. Silence around it helps.
-            marks, quiet = self.marks, [0.0] * int(AROUND * RATE)
-            again, spoken = self._run(name, quiet + list(samples) + quiet)
+            marks = self.marks
+            again = self.padded(samples, AROUND)
             if len(again) > len(text):
-                self.marks = [(max(0.0, at - AROUND), piece) for at, piece in self.marks]
-                return again, spoken
+                return again
             self.marks = marks
-        return text, language
+        return text
 
-    def _run(self, name, samples):
-        stream = self.model(name).create_stream()
+    def padded(self, samples, seconds=0.4):
+        """The text, with some silence before and after the sound."""
+        quiet = [0.0] * int(seconds * RATE)
+        text = self._run(quiet + list(samples) + quiet)
+        self.marks = [(max(0.0, at - seconds), piece) for at, piece in self.marks]
+        return text
+
+    def _run(self, samples):
+        stream = self.model.create_stream()
         stream.accept_waveform(RATE, samples)
-        self.model(name).decode_stream(stream)
-        result, self.used = stream.result, name
-        self.marks = list(zip(result.timestamps, result.tokens)) if name in MARKED else []
+        self.model.decode_stream(stream)
+        result = stream.result
+        self.marks = [] if self.kind == "whisper" else list(zip(result.timestamps, result.tokens))
         text = " ".join(result.text.split())
-        if name in ("world", "any"):
-            text = unlooped(text)
-        elif name in hearing.FILES and len(text) < 2:
-            text = ""               # a stray letter, which is what these make of music
-        return text, (result.lang or "").strip("<|>")
+        if self.kind == "whisper":
+            return unlooped(text)
+        return text if self.kind != "ctc" or len(text) > 1 else ""     # a stray letter is what these make of music
 
     def glance(self, samples):
         """The words in a stretch that is probably no speech, or "" if there are none worth having.
 
         Only the models that stay silent when nobody speaks can do this. Whisper makes things up."""
-        if self.pick not in MARKED:
+        if self.kind == "whisper":
             return ""
-        text = self.run(self.pick, samples)[0]
+        text = self.run(samples)
         return text if len(text.split()) > 2 and sum(c.isalpha() for c in text) >= 8 else ""
-
-    def recheck(self):
-        """Something changed, so listen for the language again."""
-        self.spoken = RECHECK * 10
-        self.doubt = 1          # one clear answer is enough
-        self.new = True
-
-    def text(self, samples, hurry=False):
-        """hurry: we are behind, so do without the slower checks."""
-        length = len(samples) / RATE
-        if self.fixed:
-            return self.run(self.pick, samples)[0]
-        self.spoken += length
-        if hurry and not self.pick:
-            return self.run(self.quick, samples)[0]
-        # With little memory, swapping models takes too long to do it as a routine.
-        due = self.spoken >= (RECHECK * 10 if self.tight else RECHECK)
-        if self.pick and (hurry or not due or length < (1.5 if self.new else 3)):
-            return self.run(self.pick, samples)[0]
-        # The language shows within a few seconds, and this model is slow.
-        _words, language = self.run("world", samples[:CHECK * RATE])
-        # Spoken Hindi and Urdu are hard to tell apart, and end up here as either.
-        best = self._best("hi" if language == "ur" and "hindi" in self.have else language) or "world"
-        self.new = False
-        if self.pick is None:
-            # Music can make a short line look foreign, so the slower model has to win twice.
-            self.doubt += best != self.quick
-            if length >= 1.5 and (best == self.quick or self.doubt >= 2):
-                self.pick, self.doubt, self.spoken = best, 0, 0.0
-            return self.run(best, samples)[0]
-        if best == self.pick:
-            self.doubt, self.spoken = 0, 0.0
-        else:
-            self.doubt += 1                     # look twice before changing
-            if self.doubt >= 2:
-                self.pick, self.doubt, self.spoken = best, 0, 0.0
-        return self.run(self.pick, samples)[0]
-
-    def again(self, samples):
-        """A second try at a line that came out in an odd alphabet."""
-        if self.both and self.pick == "european":
-            return self.run("world", samples)[0]
-        silence = [0.0] * int(0.4 * RATE)
-        return self.run(self.pick or "world", silence + list(samples) + silence)[0]
 
 
 class Speech:
     """Everything between a stretch of speech and the lines Claude reads."""
 
-    def __init__(self, so, have, settings, say, correct=lambda changed: None, used=0):
+    def __init__(self, so, settings, say, correct=lambda changed: None, used=0):
         self.say, self.correct = say, correct
         self.told = {}          # piece number: the letter its line went out with
-        self.words = Words(so, have, settings["speech"], settings["language"])
-        self.alphabet = Alphabet(settings["language"]) if settings["mixups"] == "on" else None
+        self.own = settings["speech"] != "default"
+        self.words = Words(so, settings["speech"] if self.own else None)
+        self.change(settings)
         self.voices = Voices(so, used) if settings["voices"] == "on" and hearing.can_tell_voices() else None
 
     def change(self, settings):
         """New settings, without loading everything again."""
-        self.words.choose(settings["speech"], settings["language"])
-        self.alphabet = Alphabet(settings["language"]) if settings["mixups"] == "on" else None
+        # Nobody knows which alphabets a model of the user's own should write.
+        self.alphabet = Alphabet() if settings["mixups"] == "on" and not self.own else None
 
     def new_video(self):
-        self.words.recheck()
         if self.voices:
             self.voices.forget()
 
@@ -435,16 +332,11 @@ class Speech:
                 out.append((start, end, number))
         return out
 
-    def _checked(self):
-        """The world model is used for mixed languages, where a change of alphabet is normal. The models
-        for one language know only its own."""
-        return self.alphabet and self.words.used not in ("world",) + tuple(hearing.FILES)
-
     def _text(self, samples, hurry):
         """The words, after a second try if they came out in an odd alphabet."""
-        text = self.words.text(samples, hurry)
-        if not hurry and self._checked() and self.alphabet.odd(text):
-            second = self.words.again(samples)
+        text = self.words.run(samples)
+        if not hurry and self.alphabet and self.alphabet.odd(text):
+            second = self.words.padded(samples)
             if second and (not self.alphabet.odd(second) or script(second) != script(text)):
                 return second
         return text
@@ -493,7 +385,7 @@ class Speech:
             self.correct(changed)
 
     def _pass_on(self, item, text):
-        ready = self.alphabet.settle(item, text) if self._checked() else [item]
+        ready = self.alphabet.settle(item, text) if self.alphabet else [item]
         for one in ready:
             self.say(one or {"at": time.time(), "text": "(one line was not clear)", "voice": ""})
 

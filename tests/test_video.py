@@ -234,7 +234,7 @@ class VideoDesktop(test_x11.Harness):
         subprocess.run(play, env=self.env, check=True)
         self.assertTrue(self.wait(lambda: "heard: " in self.watch("record"), 15))
         os.symlink(os.path.realpath(os.path.join(have, "speakers")), os.path.join(mine, "speakers"))
-        self.watch("hearing", "install", [n for n in hearing.LANGUAGES if os.path.isdir(hearing.part(n))][0])
+        self.watch("hearing", "install")
         time.sleep(9)
         player = subprocess.Popen(play, env=self.env)
         time.sleep(4.5)                         # in the middle of the sentence

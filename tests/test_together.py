@@ -334,7 +334,7 @@ class Together(test_x11.Harness):
         self.addCleanup(stuck.close)
         self.env["HTTPS_PROXY"] = self.env["https_proxy"] = f"http://127.0.0.1:{stuck.getsockname()[1]}"
         _, text = self.begin()
-        self.watch("hearing", "install", "european")
+        self.watch("hearing", "install")
         folder = os.path.join(self.tmp.name, "spectacles", "hearing")
         self.assertTrue(self.wait(lambda: os.path.isdir(folder) and os.listdir(folder)))
         self.watch("stop")
@@ -345,9 +345,9 @@ class Together(test_x11.Harness):
         self.env["XDG_DATA_HOME"] = self.tmp.name
         self.env["HTTPS_PROXY"] = self.env["https_proxy"] = "http://127.0.0.1:9"
         tool, text = self.begin()
-        self.assertIn("in the background", self.watch("hearing", "install", "european"))
+        self.assertIn("in the background", self.watch("hearing", "install"))
         self.assertTrue(self.wait(lambda: "hearing setup failed" in text()), text())
-        self.assertFalse(hearing.chosen() and self.watch("status").count("with sound"))
+        self.assertFalse(hearing.ready() and self.watch("status").count("with sound"))
 
 
 @unittest.skipUnless(all(shutil.which(p) for p in ("Xvfb", "xdotool", "openbox", "wmctrl", "ffplay", "xsetroot")),

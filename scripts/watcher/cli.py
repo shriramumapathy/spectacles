@@ -26,13 +26,6 @@ def seconds(text):
     return value
 
 
-def language(text):
-    text = text.strip().lower()
-    if text != "auto" and not (text.isascii() and text.isalpha() and 2 <= len(text) <= 3):
-        raise argparse.ArgumentTypeError("use auto or a language code, such as en, ta or hi")
-    return text
-
-
 def cannot_watch():
     """Why watching is impossible here, or None."""
     if os.environ.get("CLAUDE_CODE_REMOTE", "").lower() == "true":
@@ -62,44 +55,30 @@ def python_for_portal():
     return None
 
 
-def sizes():
-    return (f"hearing install european (English and 24 other European languages, {hearing.megabytes('european')} MB), "
-            f"hearing install hindi ({hearing.megabytes('hindi')} MB), "
-            f"hearing install tamil ({hearing.megabytes('tamil')} MB) "
-            f"or hearing install world (about 99 languages, less exact, {hearing.megabytes('world')} MB)")
-
-
-def better(code):
-    """A model made for this language that is not installed yet."""
-    own = hearing.OWN.get(code)
-    if not own or own in hearing.installed():
-        return ""
-    return (f" A model made for {own.capitalize()} is much more exact than what is installed: "
-            f"hearing install {own} ({hearing.megabytes(own)} MB).")
+def offer():
+    return f"hearing install ({hearing.megabytes()} MB, English and 24 other European languages)"
 
 
 def needs_hearing():
     print(f"NEEDS SETUP: hearing needs a one-time download, so sound stays off for now. Watching goes on. "
-          f"Ask the user first, then run: {sizes()}.")
+          f"Ask the user first, then run: {offer()}.")
     return 0
 
 
-def about_hearing(wanted, code=""):
+def about_hearing(wanted):
     """What Claude should know about sound right after the box is drawn."""
-    have = hearing.chosen()
-    if have:
+    if hearing.ready():
         text = "Sound is on." if wanted else "Sound is set up and off."
-        text += better(code or settings.load()["language"])
-        if have in hearing.OLD:
-            text += f" It uses an older, less exact speech model. A better one: {sizes()}."
-        elif not hearing.can_tell_voices() and settings.load()["voices"] == "on":
-            text += (f" An add-on of {hearing.megabytes(have)} MB can tell voices apart: hearing install {have}.")
+        if hearing.own():
+            text += " It uses the user's own speech model."
+        if not hearing.can_tell_voices() and settings.load()["voices"] == "on":
+            text += (f" An add-on of {hearing.megabytes()} MB can tell voices apart: hearing install.")
         return text
     if wanted:
-        return f"SOUND NEEDS SETUP: it stays off until the user agrees to a one-time download: {sizes()}."
+        return f"SOUND NEEDS SETUP: it stays off until the user agrees to a one-time download: {offer()}."
     if hearing.offered():
         return "Sound is not set up, and the user knows about it."
-    return f"Sound is not set up, and the user has never been offered it: {sizes()}."
+    return f"Sound is not set up, and the user has never been offered it: {offer()}."
 
 
 def start(args):
@@ -109,7 +88,7 @@ def start(args):
     if args.persona == "custom" and not settings.load()["custom"]:
         return fail("the custom persona has no instructions yet. Write them with: settings custom '...'")
     wanted = args.sound
-    args.sound = bool(wanted and hearing.chosen())
+    args.sound = bool(wanted and hearing.ready())
     python = sys.executable
     from .sources import is_wayland
     if is_wayland():
@@ -120,7 +99,7 @@ def start(args):
                         "gstreamer1.0-pipewire).")
     read, write = os.pipe()
     command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every or 0),
-               str(int(args.sound)), str(write), args.language or "-", args.persona or "-"]
+               str(int(args.sound)), str(write), args.persona or "-"]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[write],
                          start_new_session=True, cwd="/")
@@ -135,7 +114,7 @@ def start(args):
         return fail(reply["error"])
     every = f", every {reply['every']:g}s" if args.mode in EVERY else ""
     print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
-          f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted, args.language)}")
+          f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted)}")
     now = settings.load()
     beside = now["chat"] == "off" or (now["chat"] == "auto" and args.mode == "video")
     print(f"Helper model: {now['model']}. Persona: {args.persona or now['persona']}. Remarks show beside the box"
@@ -148,7 +127,7 @@ def run_serve(args):
     def tell(message):
         with os.fdopen(args.fd, "w") as pipe:
             pipe.write(json.dumps(message) + "\n")
-    serve(args.mode, args.every or None, bool(args.sound), args.language.strip("-"), args.persona.strip("-"), tell)
+    serve(args.mode, args.every or None, bool(args.sound), args.persona.strip("-"), tell)
     return 0
 
 
@@ -178,14 +157,14 @@ def events(args):
 
 def run_listen(args):
     from .ears import listen
-    return listen(hearing.installed(), args.used, args.language)
+    return listen(args.used)
 
 
 def run_fetch(args):
     # Stopping ends this too. Leave the usual way, so the half download is cleared.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
-        hearing.install(args.language, say=lambda text: None,
+        hearing.install(say=lambda text: None,
                         progress=lambda percent: hearing.report("progress", percent=percent))
         hearing.report("done")
     except (hearing.HearingError, OSError) as error:
@@ -231,7 +210,7 @@ def run_settings(args):
         runtime.ask(do="settings")
         print("Saved. It applies right away, and in every session from now on.")
     for name, (default, choices, about) in settings.ALL.items():
-        allowed = ", ".join(choices) if choices else "your text" if name == "custom" else "auto or a language code"
+        allowed = ", ".join(choices) if choices else "your text" if name == "custom" else "default or a folder"
         if name == "custom":
             now = dict(now, custom=now["custom"] and f"\u201c{now['custom']}\u201d" or "(empty)")
             default = now["custom"]
@@ -255,26 +234,20 @@ def run_hearing(args):
     if args.what == "remove":
         print("Removed." if hearing.remove() else "It was not installed.")
     elif args.what == "install" and runtime.ask(do="status"):
-        return show(runtime.ask(do="install", language=args.language))
+        return show(runtime.ask(do="install"))
     elif args.what == "install":
         try:
-            hearing.install(args.language, say=lambda text: print(text, flush=True))
+            hearing.install(say=lambda text: print(text, flush=True))
         except (hearing.HearingError, OSError) as error:
             print(f"NOT INSTALLED: {error}")
             return 1
         print("INSTALLED: hearing is ready.")
     else:
-        now = hearing.chosen()
-        have = hearing.installed()
-        names = {"european": "European languages", "world": "about 99 languages, less exact", "hindi": "Hindi",
-                 "tamil": "Tamil"}
-        if now in names:
-            print(f"Hearing is ready. Installed: {'; '.join(names[name] for name in have)}. The speech setting is "
-                  f"{settings.load()['speech']}.")
-        else:
-            print("Hearing is ready, with an older model." if now else "Hearing is not installed.")
+        now = hearing.ready()
+        print(f"Hearing is ready, with {hearing.own() or 'the built-in speech model'}." if now
+              else "Hearing is not installed.")
         if now and not hearing.can_tell_voices():
-            print(f"Telling voices apart needs {hearing.megabytes(now)} MB more: hearing install {now}.")
+            print(f"Telling voices apart needs {hearing.megabytes()} MB more: hearing install.")
     return 0
 
 
@@ -284,17 +257,17 @@ def fail(message):
 
 
 def change(args):
-    if args.sound == "on" and not hearing.chosen():
+    if args.sound == "on" and not hearing.ready():
         return needs_hearing()
     if args.persona == "custom" and not settings.load()["custom"]:
         print("The custom persona has no instructions yet. Write them with: settings custom '...'")
         return 1
     sound = None if args.sound is None else args.sound == "on"
     return show(runtime.ask(do="set", mode=args.mode, every=args.every, sound=sound,
-                            language=args.language, persona=args.persona), better(args.language))
+                            persona=args.persona))
 
 
-def show(reply, more=""):
+def show(reply):
     if reply is None:
         print("Nothing is being watched.")
         return 0
@@ -310,7 +283,7 @@ def show(reply, more=""):
         sound = ", with sound" if reply["sound"] else ""
         sound += " (speech model still loading)" if reply.get("loading") else ""
         print(f"{reply['state']}, mode {reply['mode']}{every}{sound}, persona {reply['persona']}, {reply['looks']} looks, "
-              f"box {reply['width']}x{reply['height']}{'.' + more if more else ''}")
+              f"box {reply['width']}x{reply['height']}")
     else:
         looks = reply.get("looks", 0)
         print(f"Stopped after {looks} look{'' if looks == 1 else 's'}. All frames were deleted.")
@@ -325,21 +298,18 @@ def main(argv=None):
     p.add_argument("--mode", choices=MODES, default="quiet")
     p.add_argument("--every", type=seconds)
     p.add_argument("--sound", action="store_true", help="also hear what the computer is playing")
-    p.add_argument("--language", type=language, help="what is spoken, for this watch only")
     p.add_argument("--persona", choices=personas.NAMES, help="who does the talking, for this watch only")
     p.set_defaults(run=start)
     p = sub.add_parser("set", help="change mode while watching")
     p.add_argument("--mode", choices=MODES)
     p.add_argument("--every", type=seconds)
     p.add_argument("--sound", choices=("on", "off"))
-    p.add_argument("--language", type=language, help="what is spoken, for this watch only")
     p.add_argument("--persona", choices=personas.NAMES, help="who does the talking, for this watch only")
     p.set_defaults(run=change)
     p = sub.add_parser("personas", help="print what every persona is told")
     p.set_defaults(run=run_personas)
     p = sub.add_parser("hearing", help="the optional speech engine")
     p.add_argument("what", nargs="?", choices=("status", "install", "remove"), default="status")
-    p.add_argument("language", nargs="?", choices=hearing.LANGUAGES, default="european")
     p.set_defaults(run=run_hearing)
     for name, text in (("stop", "stop watching and delete frames"), ("pause", "stop looking for now"),
                        ("resume", "look again"), ("status", "say what is going on"),
@@ -367,15 +337,12 @@ def main(argv=None):
     p.add_argument("every", type=float)
     p.add_argument("sound", type=int)
     p.add_argument("fd", type=int)
-    p.add_argument("language")
     p.add_argument("persona")
     p.set_defaults(run=run_serve)
     p = sub.add_parser("_listen")
     p.add_argument("used", type=int, nargs="?", default=0)
-    p.add_argument("language", nargs="?", default="-")
     p.set_defaults(run=run_listen)
     p = sub.add_parser("_fetch")
-    p.add_argument("language", choices=hearing.LANGUAGES)
     p.set_defaults(run=run_fetch)
     p = sub.add_parser("_tools")
     p.set_defaults(run=run_tools)

@@ -3,7 +3,7 @@
 import json
 import os
 
-from . import SLUG, personas
+from . import SLUG, hearing, personas
 
 # name: (default, choices or None, what it does)
 ALL = {
@@ -13,9 +13,9 @@ ALL = {
     "chat": ("auto", ("auto", "on", "off"),
              "whether remarks also go to the chat. Auto keeps remarks on a video beside the box, since each one in "
              "the chat makes Claude read the whole conversation again"),
-    "record": ("session", ("off", "session", "week"),
-               "keep what was seen and heard, so Claude can answer in detail later: not at all, "
-               "until the Claude session ends, or for a week"),
+    "record": ("session", ("off", "session", "day", "week", "month"),
+               "how long the memory of a watch is kept, so Claude can answer in detail later: not at all, "
+               "until the Claude session ends, or for a day, a week or a month"),
     "detail": ("normal", ("low", "normal", "high"),
                "how closely to look at video. More detail catches more cuts and uses more tokens"),
     "model": ("sonnet", ("haiku", "sonnet", "opus", "fable"),
@@ -25,9 +25,9 @@ ALL = {
     "mixups": ("on", ("on", "off"), "catch lines written in the wrong alphabet, and redo or drop them"),
     "usage": ("on", ("on", "off"),
               "show what a watch cost in tokens, by task and model, when it ends"),
-    "speech": ("auto", ("auto", "european", "world", "hindi", "tamil"),
-               "which speech model to use. Auto listens for the language and picks"),
-    "language": ("auto", None, "the language to expect, such as en, ta or hi. Auto works it out"),
+    "speech": ("default", None,
+               "the speech model. Default knows English and 24 other European languages. Or the full path of a folder "
+               "with a sherpa-onnx speech model of your own, to try another one"),
     "titles": ("on", ("on", "off"),
                "read the title of the window you picked, to notice a new video and get names right"),
 }
@@ -56,8 +56,10 @@ def _check(name, value):
     choices = ALL[name][1]
     if choices and value not in choices:
         raise BadSetting(f"{name} can be {', '.join(choices[:-1])} or {choices[-1]}.")
-    if not choices and value != "auto" and not (value.isascii() and value.isalpha() and 2 <= len(value) <= 3):
-        raise BadSetting(f"{name} is auto, or a language code such as en, ta, hi or es.")
+    if name == "speech" and value != "default" and not (os.path.isabs(value) and hearing.files(value)):
+        raise BadSetting("speech is default, or the full path of a folder with a sherpa-onnx speech model: a tokens.txt "
+                         "file, and .onnx files named encoder, decoder and joiner, or encoder and decoder (Whisper), "
+                         "or model (NeMo CTC).")
 
 
 def load():
@@ -70,7 +72,10 @@ def load():
         for name, value in saved.items():
             if old and (name, value) == ("voices", "on"):
                 continue            # the default of that time, and not a wish
-            _check(name, value)
+            try:
+                _check(name, value)
+            except (BadSetting, TypeError):
+                continue            # from an earlier version, or a model that is no longer there
             out[name] = value
     except (OSError, ValueError, AttributeError, TypeError):
         pass

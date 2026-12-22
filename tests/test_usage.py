@@ -1,4 +1,4 @@
-"""Token counts, language choice and the loop filter. No desktop needed."""
+"""Token counts, the user's own speech model and the loop filter. No desktop needed."""
 
 import json
 import os
@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-from watcher import hearing, record, speech, usage  # noqa: E402
+from watcher import hearing, record, settings, speech, usage  # noqa: E402
 
 WATCH = 'python3 "/x/spectacles/scripts/watch.py"'
 
@@ -106,58 +106,69 @@ class Usage(unittest.TestCase):
         self.assertEqual(usage._name(full("haiku 5.5")), "Haiku 5.5")
 
 
-class Languages(unittest.TestCase):
-    def words(self, have, spoken="auto", language="auto", hears="en"):
-        used = []
+class OwnModel(unittest.TestCase):
+    """The user's own speech model, told apart by its files."""
 
-        class Fake(speech.Words):
-            def _load(self, name):
-                return name
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp.name, "XDG_DATA_HOME": tmp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
 
-            def run(self, name, samples):
-                used.append(name)
-                self.used = name
-                return "text", hears
-        words = Fake(types.SimpleNamespace(), have, spoken, language)
-        words.heard = used
-        return words
+    def folder(self, *names):
+        path = tempfile.mkdtemp(dir=self.dir)
+        for name in names:
+            open(os.path.join(path, name), "w").close()
+        return path
 
-    def test_a_language_gets_its_own_model(self):
-        have = list(hearing.LANGUAGES)
-        for language, model in (("ta", "tamil"), ("hi", "hindi"), ("en", "european"), ("ja", "world")):
-            self.assertEqual(self.words(have, language=language).pick, model)
-        self.assertEqual(self.words(["world"], language="ta").pick, "world")
-        self.assertEqual(self.words(["european", "tamil"]).pick, "european")
-        self.assertEqual(self.words(["european", "tamil"], "tamil").pick, "tamil")
+    def test_kinds(self):
+        for kind, names in (("transducer", ("encoder.onnx", "encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")),
+                            ("whisper", ("tiny-encoder.onnx", "tiny-decoder.onnx", "tiny-tokens.txt")),
+                            ("ctc", ("model.int8.onnx", "tokens.txt"))):
+            self.assertEqual(hearing.kind(hearing.files(self.folder(*names))), kind)
+        first = hearing.files(self.folder("encoder.onnx", "encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"))
+        self.assertTrue(first["encoder"].endswith("encoder.int8.onnx"))
+        for names in ((), ("model.onnx",), ("tokens.txt",), ("encoder.onnx", "tokens.txt")):
+            self.assertEqual(hearing.files(self.folder(*names)), {})
 
-    def test_it_is_noticed_by_listening(self):
-        for hears, model in (("ta", "tamil"), ("hi", "hindi"), ("ur", "hindi"), ("en", "european"), ("ja", "world")):
-            words = self.words(list(hearing.LANGUAGES), hears=hears)
-            for _ in range(3):
-                words.text([0.0] * 5 * speech.RATE)
-            self.assertEqual(words.pick, model, hears)
+    def test_setting(self):
+        good = self.folder("model.onnx", "tokens.txt")
+        built_in = hearing.megabytes()
+        settings.change([("speech", good)])
+        self.assertEqual(hearing.own(), good)
+        self.assertEqual(built_in - hearing.megabytes(), hearing.MB[hearing.BUILT_IN])
+        for bad in ("hindi", "relative/path", self.folder()):
+            with self.assertRaises(settings.BadSetting):
+                settings.change([("speech", bad)])
+        os.unlink(os.path.join(good, "model.onnx"))
+        self.assertIsNone(hearing.own())            # gone, so back to the built-in one
 
-    def test_a_change_keeps_what_is_loaded(self):
-        words = self.words(["european", "hindi", "tamil"], language="ta")
-        words.choose("auto", "hi")
-        self.assertEqual((words.pick, set(words.models)), ("hindi", {"hindi"}))
+    def test_what_earlier_versions_saved_does_not_get_in_the_way(self):
+        os.makedirs(os.path.dirname(settings.path()))
+        with open(settings.path(), "w") as file:
+            json.dump({"speech": "tamil", "language": "ta", "detail": "high", "version": 2}, file)
+        now = settings.load()
+        self.assertEqual((now["speech"], now["detail"]), ("default", "high"))
+        self.assertNotIn("language", now)
 
 
 class Glance(unittest.TestCase):
     """A second look at loud sound that the detector took for music."""
 
-    def glance(self, model, text):
+    def glance(self, kind, text):
         words = speech.Words.__new__(speech.Words)
-        words.pick = model
-        words.run = lambda name, samples: (text, "")
+        words.kind = kind
+        words.run = lambda samples: text
         return words.glance([0.0])
 
     def test_only_real_lines_from_models_that_stay_silent(self):
         line = "we are going to need a miracle"
-        for model in ("european", "hindi", "tamil"):
-            self.assertEqual(self.glance(model, line), line)
-            self.assertEqual(self.glance(model, "oh"), "")
-        self.assertEqual(self.glance("world", line), "")
+        for kind in ("transducer", "ctc"):
+            self.assertEqual(self.glance(kind, line), line)
+            self.assertEqual(self.glance(kind, "oh"), "")
+        self.assertEqual(self.glance("whisper", line), "")
 
 
 class Loops(unittest.TestCase):

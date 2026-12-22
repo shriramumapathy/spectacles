@@ -13,8 +13,8 @@ import time
 from . import SLUG, sync
 
 MOST = 500_000_000      # bytes of pictures before the oldest are dropped
-WEEK = 7 * 86400
 DAY = 86400
+KEEP = {"day": DAY, "week": 7 * DAY, "month": 30 * DAY}       # settings that outlast the Claude session
 PAGE = 24000            # characters printed at once
 USAGE, TRANSCRIPT = "usage.json", "transcript"      # what a watch cost, and where Claude Code counted it
 STILL = re.compile(r"[0-9]{14}-[0-9]{4,}b?\.png")
@@ -44,7 +44,7 @@ def tidy(keep):
     if keep == "off":
         delete()
         return
-    limit = WEEK if keep == "week" else DAY
+    limit = KEEP.get(keep, DAY)
     try:
         newest = os.path.getmtime(os.path.join(folder(), "timeline.jsonl"))
     except OSError:
@@ -54,7 +54,7 @@ def tidy(keep):
 
 
 def end_session(session, keep):
-    if keep != "week" and session and _meta() == session:
+    if keep not in KEEP and session and _meta() == session:
         delete()
 
 
@@ -67,7 +67,7 @@ class Record:
         self.pictures = []
         if not self.on:
             return
-        if keep != "week" and (session is None or _meta() != session):
+        if keep not in KEEP and (session is None or _meta() != session):
             delete()
         os.makedirs(folder(), mode=0o700, exist_ok=True)
         os.chmod(folder(), 0o700)
@@ -75,14 +75,14 @@ class Record:
             file.write(session or "")
         with open(os.path.join(folder(), TRANSCRIPT), "w", encoding="utf-8") as file:
             file.write(transcript or "")
-        if keep == "week":
-            self._drop_old()
+        if keep in KEEP:
+            self._drop_old(time.time() - KEEP[keep])
         for name in sorted(os.listdir(folder())):
             if STILL.fullmatch(name):
                 self._count(os.path.join(folder(), name))
 
-    def _drop_old(self):
-        since, kept = time.time() - WEEK, [e for e in entries() if e["at"] >= time.time() - WEEK]
+    def _drop_old(self, since):
+        kept = [e for e in entries() if e["at"] >= since]
         for name in os.listdir(folder()):
             path = os.path.join(folder(), name)
             if STILL.fullmatch(name) and os.path.getmtime(path) < since:

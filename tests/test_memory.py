@@ -105,11 +105,32 @@ class Recording(Home):
         self.assertIn("run it again with --from", record.show())
 
 
+class HowLong(Home):
+    def test_each_choice_lasts_as_long_as_it_says(self):
+        for keep, days in (("day", 1), ("week", 7), ("month", 30)):
+            for age, there in ((days - 0.5, True), (days + 0.5, False)):
+                record.delete()
+                record.Record("one", keep).add("remark", text="old")
+                record.end_session("one", keep)
+                past = time.time() - age * 86400
+                os.utime(os.path.join(record.folder(), "timeline.jsonl"), (past, past))
+                record.tidy(keep)
+                self.assertEqual("old" in record.show(), there, (keep, age))
+
+    def test_a_new_watch_drops_only_what_is_too_old(self):
+        book = record.Record("one", "day")
+        book.add("remark", at=time.time() - 2 * 86400, text="ancient")
+        book.add("remark", at=time.time() - 3600, text="recent")
+        record.Record("two", "day")
+        self.assertIn("recent", record.show())
+        self.assertNotIn("ancient", record.show())
+
+
 class Settings(Home):
     def test_change_and_keep(self):
-        settings.change([("detail", "high"), ("language", "ta")])
-        self.assertEqual((settings.load()["detail"], settings.load()["language"]), ("high", "ta"))
-        for bad in (("detail", "huge"), ("colour", "red"), ("language", "../x")):
+        settings.change([("detail", "high"), ("persona", "editor")])
+        self.assertEqual((settings.load()["detail"], settings.load()["persona"]), ("high", "editor"))
+        for bad in (("detail", "huge"), ("colour", "red"), ("speech", "../x")):
             with self.assertRaises(settings.BadSetting):
                 settings.change([bad])
         self.assertEqual(settings.load()["detail"], "high")
@@ -141,7 +162,8 @@ class Stills(unittest.TestCase):
 
 class Alphabets(unittest.TestCase):
     def play(self, lines, language="en"):
-        judge, out = speech.Alphabet(language), []
+        with mock.patch.dict(os.environ, {"LC_ALL": language}):
+            judge, out = speech.Alphabet(), []
         for line in lines:
             out += [x or "?" for x in judge.settle(line, line)]
         return out

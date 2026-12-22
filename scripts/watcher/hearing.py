@@ -22,8 +22,6 @@ from . import SLUG
 VERSION = "2.0.4"
 PYPI = "https://files.pythonhosted.org/packages/"
 MODELS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-INDIAN = ("https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/"
-          "9721eb71eea141fae0982cfcdb9dd2e3d4953c4a/")
 
 # sherpa-onnx (Apache 2.0), by Python version and processor.
 ENGINE = {
@@ -99,23 +97,10 @@ PARTS = {
         "asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
         "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
         ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")),
-    "world": (              # OpenAI Whisper small, MIT
-        "asr-models/sherpa-onnx-whisper-small.tar.bz2",
-        "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
-        ("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")),
 }
-# AI4Bharat IndicConformer, MIT. Each is two plain files: (path, fingerprint).
-_TOKENS = ("tokens.txt", "ee60967630213f31951817ac8b402b92ec18cce80718a24a49b388e56672dfb2")
-FILES = {
-    "hindi": (("hi/model.int8.onnx", "915c71e04dd7e5378a4057fdebb252b3a587188e4e99db6d7ce0909ad5ad05fa"), _TOKENS),
-    "tamil": (("ta/model.int8.onnx", "abb7b59d706b8d27ba3fb5e5e3db7671c9e1a09bf7bc6122de507c60030e65fb"), _TOKENS),
-}
-OWN = {"hi": "hindi", "ta": "tamil"}        # languages with a model of their own
-MB = {"engine": 27, "voice": 1, "sounds": 19, "speakers": 29, "european": 488, "world": 639, "hindi": 198,
-      "tamil": 198}
+MB = {"engine": 27, "voice": 1, "sounds": 19, "speakers": 29, "european": 488}
 EVERYONE = ("voice", "sounds", "speakers")
-LANGUAGES = ("european", "world", "hindi", "tamil")
-OLD = ("english", "any")    # models from version 0.2, still used until replaced
+BUILT_IN = "european"       # its folder. English, and 24 other European languages
 
 
 class HearingError(Exception):
@@ -139,31 +124,60 @@ def part(name, file=""):
     return os.path.join(folder(), name, file) if file else os.path.join(folder(), name)
 
 
-def missing(language):
-    """What is not there yet for this language."""
+def files(model):
+    """What is in the folder of a speech model: the paths by role, or {} if it is none we can run.
+
+    Roles are those of the sherpa-onnx releases: encoder, decoder, joiner, tokens and model."""
+    try:
+        names = sorted(os.listdir(model), key=lambda n: ("int8" not in n, n))      # the smaller, faster one first
+    except OSError:
+        return {}
+    out = {}
+    for role in ("encoder", "decoder", "joiner", "model"):
+        found = [n for n in names if n.endswith(".onnx") and role in n]
+        if found:
+            out[role] = os.path.join(model, found[0])
+    tokens = [n for n in names if n.endswith("tokens.txt")]
+    if not tokens or not (kind(out) and out):
+        return {}
+    return dict(out, tokens=os.path.join(model, tokens[0]))
+
+
+def kind(found):
+    """transducer, whisper or ctc, by the files a model has."""
+    if "encoder" in found and "decoder" in found:
+        return "transducer" if "joiner" in found else "whisper"
+    return "ctc" if "model" in found else None
+
+
+def own():
+    """The folder of the user's own speech model, or None for the built-in one."""
+    from . import settings
+    chosen = settings.load()["speech"]
+    return None if chosen == "default" else chosen
+
+
+def _needed():
+    return EVERYONE if own() else EVERYONE + (BUILT_IN,)
+
+
+def missing():
+    """What is not there yet."""
     out = [] if os.path.isdir(_engine_dir()) else ["engine"]
-    return out + [name for name in EVERYONE + (language,) if not os.path.isdir(part(name))]
+    return out + [name for name in _needed() if not os.path.isdir(part(name))]
 
 
-def megabytes(language):
-    return sum(MB[name] for name in missing(language))
+def megabytes():
+    return sum(MB[name] for name in missing())
 
 
 def can_tell_voices():
     return os.path.isdir(part("speakers"))
 
 
-def installed():
-    """The languages Claude can hear right now, for this Python."""
-    if not all(os.path.isdir(p) for p in (_engine_dir(), part("voice"), part("sounds"))):
-        return []
-    return ([name for name in LANGUAGES if os.path.isdir(part(name))]
-            or [name for name in OLD if os.path.isdir(part(name))])
-
-
-def chosen():
-    """The first model there is, or None when Claude can't hear yet."""
-    return (installed() or [None])[0]
+def ready():
+    """Can Claude hear right now, with this Python?"""
+    return all(os.path.isdir(p) for p in (_engine_dir(), part("voice"), part("sounds"), own() or part(BUILT_IN)))
 
 
 def python():
@@ -238,9 +252,9 @@ def _put(source, name):
     os.replace(source, target)
 
 
-def install(language, say=print, progress=lambda percent: None):
+def install(say=print, progress=lambda percent: None):
     """Fetch whatever is missing. Safe to run again after a failure."""
-    done, total = [0, -1], max(1, megabytes(language))
+    done, total = [0, -1], max(1, megabytes())
 
     def count(size):
         done[0] += size
@@ -268,17 +282,11 @@ def install(language, say=print, progress=lambda percent: None):
                 with zipfile.ZipFile(file) as wheel:
                     wheel.extractall(made)
             _put(made, os.path.basename(_engine_dir()))
-        for name in EVERYONE + (language,):
+        for name in _needed():
             if os.path.isdir(part(name)):
                 continue
-            say(f"Getting the {'speech' if name in LANGUAGES else name} model...")
+            say(f"Getting the {'speech' if name == BUILT_IN else name} model...")
             made, file = os.path.join(work, name), os.path.join(work, "download")
-            if name in FILES:
-                os.mkdir(made)
-                for path, digest in FILES[name]:
-                    _fetch(INDIAN + path, digest, os.path.join(made, os.path.basename(path)), count)
-                _put(made, name)
-                continue
             path, digest, wanted = PARTS[name]
             _fetch(MODELS + path, digest, file, count)
             if wanted:
@@ -289,8 +297,6 @@ def install(language, say=print, progress=lambda percent: None):
             _put(made, name)
     with open(os.path.join(folder(), "python"), "w") as file:
         file.write(sys.executable)
-    for name in OLD:
-        shutil.rmtree(part(name), ignore_errors=True)
 
 
 def remove():

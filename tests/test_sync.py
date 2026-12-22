@@ -192,24 +192,24 @@ class SecondTry(unittest.TestCase):
     def words(self, *answers):
         words, answers, self.lengths = speech.Words.__new__(speech.Words), list(answers), []
 
-        def run(_name, samples):
+        def run(samples):
             self.lengths.append(len(samples))
             text, words.marks = answers.pop(0)
-            return text, "en"
-        words._run = run
+            return text
+        words._run, words.kind = run, "transducer"
         return words
 
     def test_a_clip_that_came_back_empty_is_tried_again_with_silence_around_it(self):
         words = self.words(("", []), ("Hey pal, good to see you", [(0.5, " Hey")]))
-        self.assertEqual(words.run("european", [0.1] * 48000)[0], "Hey pal, good to see you")
+        self.assertEqual(words.run([0.1] * 48000), "Hey pal, good to see you")
         self.assertEqual(self.lengths, [48000, 48000 + 2 * int(speech.AROUND * speech.RATE)])
         self.assertAlmostEqual(words.marks[0][0], 0.2)
 
     def test_no_second_try_without_need(self):
-        self.words(("It is not possible", [])).run("european", [0.1] * 48000)
-        self.words(("", [])).run("european", [0.1] * 8000)
+        self.words(("It is not possible", [])).run([0.1] * 48000)
+        self.words(("", [])).run([0.1] * 8000)
         words = self.words(("Doom", [(0.1, " Doom")]), ("", []))
-        self.assertEqual((words.run("european", [0.1] * 48000)[0], words.marks), ("Doom", [(0.1, " Doom")]))
+        self.assertEqual((words.run([0.1] * 48000), words.marks), ("Doom", [(0.1, " Doom")]))
 
 
 class Choices(Home):

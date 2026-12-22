@@ -31,7 +31,7 @@ In the commands below, `WATCH` stands for `python3 "${CLAUDE_PLUGIN_ROOT}/script
 
 **Sound.** Add `--sound` when the user asks you to listen, or to watch a video with them, unless they say no sound. You hear everything the computer plays, not only the video, and never the microphone. Otherwise leave it off, and don't turn it on by yourself.
 
-**Language.** If you know what is spoken, from the request or this chat, add `--language` with its code, such as `--language ta` for Tamil or `hi` for Hindi. It holds for this watch only, so there is nothing to put back. Otherwise leave it out, and it is worked out from the sound when the installed models allow it.
+**Language.** The speech model knows English (beta) and 24 other European languages, and works out by itself which one it hears. Nothing else is supported, so for Hindi, Tamil, Japanese or any other language, say so in one sentence before you start. You can still watch, and read captions, and you leave `--sound` off unless they want it anyway. If they ask for more, they can try a speech model of their own, see `speech` in step 4.
 
 **Persona.** It sets the helper's tone and how often it speaks. Leave it out to use the setting. If the request asks for a certain company, add `--persona` for this watch: `friend` (easygoing, a few remarks), `commentator` (live play-by-play, nearly all the time: "commentate", "live commentary"), `heckler` (dry jokes), `editor` (how it is made) or `lookout` (nearly silent).
 
@@ -58,14 +58,13 @@ If you have no Agent tool, or the agent can't start, see "Without a helper" at t
 
 ### Sound setup
 
-Sound needs a one-time download, one for each kind of language: English and 24 other European languages (`european`, about 565 MB in all), Hindi (`hindi`) or Tamil (`tamil`, each about 275 MB in all), or about 99 languages, less exact (`world`, about 715 MB). A second one is smaller, because they share parts. The exact size is in the output. Offer the one for the language they watch, never `world` for Hindi or Tamil. With `world` and another one installed, the language is noticed by itself. Without `world`, say it with `--language`. Speech is turned into text on the user's own computer.
+Sound needs a one-time download of about 565 MB: English and 24 other European languages. The exact size is in the output. Speech is turned into text on the user's own computer.
 
 - `SOUND NEEDS SETUP`: the user asked for sound. Start watching first, then ask in that same opening message whether to download it, with the size.
 - `never been offered it`: if they might want it, offer it in one short sentence in your opening message. This is the only time you offer.
-- `A model made for ...`: the user is watching in Hindi or Tamil with a much weaker model. Offer the better one, with its size.
-- Older model, or an add-on for telling voices apart: mention it once in your opening message, with its size. Telling voices apart is experimental, so say that too.
+- An add-on for telling voices apart: mention it once in your opening message, with its size. Telling voices apart is experimental, so say that too.
 
-Once they agree, run `WATCH hearing install` with the name. It returns at once, watching goes on, progress shows on the frame, and sound turns on by itself. Never run it without a yes.
+Once they agree, run `WATCH hearing install`. It returns at once, watching goes on, progress shows on the frame, and sound turns on by itself. Never run it without a yes.
 
 ## 4. React to events
 
@@ -101,8 +100,9 @@ Their message may come with a fresh picture of the box and the last minute of wh
 | "hold on", "look away" | `WATCH pause`, and later `WATCH resume` |
 | "who said that?", "what exactly did they say?", "give me a shot by shot rundown" | use the record, see below |
 | "watch with Opus", "use the cheapest model" | `WATCH settings model NAME`, then start the helper again with that model and the same prompt. It takes over from the old one |
-| "look more closely", "use fewer tokens", "don't keep a record", "no token table" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
-| "I'm playing a Tamil one now", or you see that the next video is in another language | `WATCH set --language ta`, or `auto`. For this watch only. Use the `language` setting only if they want it for good |
+| "remember this for a week", "forget it when we are done", "don't keep a record" | `WATCH settings record month`, `week`, `day`, `session` or `off`. It holds for later watches too |
+| "look more closely", "use fewer tokens", "no token table" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
+| "use another speech model", "try Whisper" | `WATCH settings speech /full/path`, a folder with a sherpa-onnx speech model that they downloaded themselves, or `default` for the built-in one. The README says which kinds work. It is untested ground, so tell them that results vary. Never download one for them without a yes |
 | "how many tokens was that?", "what did this cost?" | `WATCH usage`, also after the watch has ended |
 | "stop", "that's enough" | `WATCH stop` |
 | "watch a different spot" | `WATCH start` again, then both parts of step 3 again |

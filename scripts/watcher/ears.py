@@ -23,7 +23,7 @@ CHUNK = RATE // 10
 NEW = object()          # marks the start of another video in the queue
 LAST = object()         # marks the end: nothing after it counts
 HOLD = object()         # marks a pause
-CHANGE = object()       # comes with a language: settings changed
+CHANGE = object()       # settings changed
 LONGEST = 7            # seconds of unbroken speech before it is cut
 SOUND_SPAN = 5          # seconds per guess at music, laughter and so on
 SOUND_SURE = 0.35
@@ -92,7 +92,7 @@ class PulseSource:
 class Listener:
     """Feeds sound in, reports words and sounds."""
 
-    def __init__(self, have, choices, report=hearing.report, used=0):
+    def __init__(self, choices, report=hearing.report, used=0):
         self.report = report
         so = hearing.engine()
         part = hearing.part
@@ -105,7 +105,7 @@ class Listener:
         vad.sample_rate = RATE
         self.vad = so.VoiceActivityDetector(vad, buffer_size_in_seconds=60)
         self.window = vad.silero_vad.window_size
-        self.speech = Speech(so, have, choices, lambda line: report("said", **line),
+        self.speech = Speech(so, choices, lambda line: report("said", **line),
                              lambda changed: report("voices", ids=changed), used)
         self.tagger = so.AudioTagging(so.AudioTaggingConfig(
             model=so.AudioTaggingModelConfig(ced=part("sounds", "model.int8.onnx"), num_threads=1,
@@ -257,10 +257,10 @@ class Tap:
 def _obey(chunks, tap):
     """Orders from the watcher, one per line. It holds our stdin open, so when it goes, so do we.
 
-    listen, hold: open or shut the sound. new: another video. change LANGUAGE: settings
+    listen, hold: open or shut the sound. new: another video. change: settings
     changed. done: shut the sound, finish what was heard, and leave."""
     for line in sys.stdin.buffer.raw:       # unbuffered, or leaving would wait for this thread
-        order, _, rest = line.decode("ascii", "replace").strip().partition(" ")
+        order = line.decode("ascii", "replace").strip()
         if order == "listen":
             tap.open()
         elif order == "hold":
@@ -269,28 +269,20 @@ def _obey(chunks, tap):
         elif order == "new":
             chunks.put(NEW)
         elif order == "change":
-            chunks.put((CHANGE, rest))
+            chunks.put(CHANGE)
         elif order == "done":
             tap.close()
             chunks.put(LAST)
     os._exit(0)
 
 
-def choices(language):
-    """The settings, with the language this watch was started for."""
-    now = settings.load()
-    if language and language != "-":
-        now.update(language=language, speech="auto")
-    return now
-
-
-def listen(have, used=0, language=""):
+def listen(used=0):
     """Loads the models at once, but opens the sound only when told to."""
     chunks = queue.Queue()
     tap = Tap(chunks)
     threading.Thread(target=_obey, args=(chunks, tap), daemon=True).start()
     try:
-        listener = Listener(have, choices(language), used=used)
+        listener = Listener(settings.load(), used=used)
     except (hearing.HearingError, Missing) as error:
         hearing.report("failed", why=str(error))
         return 1
@@ -315,11 +307,11 @@ def listen(have, used=0, language=""):
         if got is HOLD:
             listener.finish()
             continue
-        at, chunk = got
-        if at is CHANGE:
+        if got is CHANGE:
             listener.finish()
-            listener.speech.change(choices(chunk))
+            listener.speech.change(settings.load())
             continue
+        at, chunk = got
         if at is None:
             hearing.report("failed", why=chunk)
             return 1

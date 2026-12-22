@@ -75,7 +75,7 @@ MOTION_SHARE, MOTION_SPAN, MOTION_ON, MOTION_OFF = 0.12, 8.0, 0.6, 0.15
 
 
 class Watcher:
-    def __init__(self, mode, every, sound=False, language="", persona=""):
+    def __init__(self, mode, every, sound=False, persona=""):
         self.mode, self.every, self.sound = mode, every, sound      # every is None unless the user asked
         self.settings = settings.load()
         self.persona = persona          # for this watch only, before the setting
@@ -85,7 +85,6 @@ class Watcher:
         self.news = []                  # facts for the helper from the program itself
         self.greeted = False
         self.moved_at = 0.0             # when film last moved
-        self.language = language        # for this watch only, before the setting
         self.transcript = None          # where Claude Code keeps count of its tokens
         self.hears = False              # the listener was told to open the sound
         self.ears_loaded = False
@@ -861,7 +860,7 @@ class Watcher:
         hear = bool(need and self._watching() and not self.paused)
         if need and not self.ears:
             self.ears_buffer = b""
-            self.ears = self._child(["_listen", str(self.letters_used), self.language or "-"])
+            self.ears = self._child(["_listen", str(self.letters_used)])
             self.hears = self.ears_loaded = False
             self.shut_by = None
         if not need and self.ears:
@@ -994,10 +993,10 @@ class Watcher:
         self.news.append("Sound is off now.")
         self._say(f"hearing stopped: {why} Watching goes on without sound.")
 
-    def _install(self, language):
+    def _install(self):
         """Fetch the speech engine while watching goes on."""
         if not self.setup:
-            self.setup, self.setup_buffer = self._child(["_fetch", language]), b""
+            self.setup, self.setup_buffer = self._child(["_fetch"]), b""
             self.frame.set_note("Getting sound")
 
     def _progress(self):
@@ -1106,7 +1105,7 @@ class Watcher:
             self._pause(do == "pause", "from the chat")
             return self._status()
         if do == "install":
-            self._install(request["language"])
+            self._install()
             return {"ok": True, "done": "Downloading in the background. Watching goes on, and sound turns on by "
                                         "itself when it is ready."}
         if do == "set":
@@ -1125,10 +1124,6 @@ class Watcher:
             self.sound = self.waiting_for_ears = bool(request["sound"])
             if not self.sound:
                 self.news.append("Sound is off now.")
-        if request.get("language") and request["language"] != self.language:
-            self.language = request["language"]
-            if self.ears:
-                self._order(f"change {self.language}")
         if request.get("persona") and request["persona"] != self._persona():
             self.persona = request["persona"]
             self._new_persona()
@@ -1159,13 +1154,11 @@ class Watcher:
             self._new_persona()
         if old["record"] != self.settings["record"]:
             self.record = None
-        if any(old[k] != self.settings[k] for k in ("speech", "language")):
-            self.language = ""              # the latest wish counts
-        if old["voices"] != self.settings["voices"] and self.ears:
+        if any(old[k] != self.settings[k] for k in ("voices", "speech")) and self.ears:
             self._let_finish()              # that takes another model
             self._tune()
-        elif any(old[k] != self.settings[k] for k in ("mixups", "speech", "language")) and self.ears:
-            self._order("change -")
+        elif old["mixups"] != self.settings["mixups"] and self.ears:
+            self._order("change")
         return {"ok": True}
 
     def _status(self):
@@ -1247,9 +1240,9 @@ class Watcher:
         self._cleanup(self.reason)
 
 
-def serve(mode, every, sound, language, persona, tell):
+def serve(mode, every, sound, persona, tell):
     """Run a watcher. tell(dict) reports once: ready, cancelled or error."""
-    watcher = Watcher(mode, every, sound, language, persona)
+    watcher = Watcher(mode, every, sound, persona)
     told = False
     try:
         watcher._tune()        # load the speech models while the user picks a box

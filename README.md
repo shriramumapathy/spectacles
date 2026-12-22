@@ -71,19 +71,19 @@ Claude doesn't see motion. About every 15 seconds it gets a strip of up to six s
 
 **Who is speaking (experimental, off).** Turn on `voices`, and Claude hears voices as A, B, C and so on, told apart by sound on your computer. Without it, Claude has to work out the speaker from what is said, and should call it a guess. It only knows names from captions, titles and what people call each other. Loud music, shouting, quick back-and-forth and people talking over each other cause mistakes. `A?` means probably A. The letters settle as more is heard, so earlier lines can still get a better one. When another video starts, new letters are used.
 
-**Ask about it afterwards.** Everything Claude saw and heard goes into a record with exact times, so "who said that?" or "give me a shot by shot rundown" gets answered from what was really there. The record is deleted when your Claude session ends, or when you ask.
+**Ask about it afterwards.** Everything Claude saw and heard goes into a record with exact times, so "who said that?" or "give me a shot by shot rundown" gets answered from what was really there. The record is deleted when your Claude session ends, or when you ask. To keep it longer, say "remember watches for a week", or set `record`.
 
 **Sound is optional and off until you ask for it.** The first time, Claude asks before downloading a speech engine. Watching goes on during the download, and sound turns on by itself when it is ready:
 
 | | Download | Kept on disk |
 | - | - | - |
 | English (beta) and 24 other European languages | 565 MB | 730 MB |
-| Hindi, or Tamil (each, experimental) | 275 MB | 275 MB |
-| About 99 languages, such as Japanese or Arabic (less accurate) | 715 MB | 445 MB |
 
-A second one downloads less, because they share about 76 MB. Say what is spoken, as in `/spectacles:on watch this Tamil trailer with me, with sound`, and the right one is used for that watch. With the 99-language one installed next to others, Claude also notices the language by itself. Expect more mistakes in Tamil than in Hindi, and in both when music is loud.
+The languages are Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian. Claude notices which one it is. English is the one that has been tested most. For anything else, Claude still has the picture and the captions.
 
-Listening uses about half a GB to 1 GB of memory, or 2 GB while two are loaded. The models load while you pick the box, so Claude can hear almost as soon as it can see. Nothing is heard before that. It needs PulseAudio, or PipeWire with its PulseAudio service, which most Linux desktops have. To delete it, ask Claude to remove hearing, or delete `~/.local/share/spectacles`.
+**Try another speech model.** Download one from the [sherpa-onnx models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), unpack it, and run `/spectacles:settings speech /full/path/to/the/folder`. These kinds work: transducers (files named encoder, decoder and joiner), Whisper (encoder and decoder) and NeMo CTC (model). Each also needs its tokens file. Other languages are possible this way, but the plugin isn't tested with them, and it can't check what you downloaded, so use a source you trust. `speech default` goes back.
+
+Listening uses about 1 GB of memory. The models load while you pick the box, so Claude can hear almost as soon as it can see. Nothing is heard before that. It needs PulseAudio, or PipeWire with its PulseAudio service, which most Linux desktops have. To delete it, ask Claude to remove hearing, or delete `~/.local/share/spectacles`.
 
 Some streaming services block screen capture, so Claude sees black. It can still listen.
 
@@ -113,14 +113,13 @@ Run `/spectacles:settings` to see and change them, or just ask, for example "loo
 | `persona` | **friend**, commentator, heckler, editor, lookout, custom | Tone, and how often it speaks |
 | `custom` | your own text | Instructions for your own persona |
 | `chat` | **auto**, on, off | Whether remarks also go to the chat. Auto keeps remarks on a video beside the box, except important ones |
-| `record` | off, **session**, week | How long the record of what was seen and heard is kept |
+| `record` | off, **session**, day, week, month | How long the memory of a watch is kept: pictures, transcript and token counts |
 | `model` | haiku, **sonnet**, opus, fable | Which Claude does the watching. Haiku is the cheapest, and Opus and Fable cost the most |
 | `detail` | low, **normal**, high | How closely Claude looks at video. High catches more cuts and uses up to about three times the tokens. Low uses about half. |
 | `voices` | on, **off** | Experimental: tell voices apart |
 | `mixups` | **on**, off | Catch lines written in the wrong alphabet, and redo or drop them |
 | `usage` | **on**, off | Show what a watch cost in tokens when it ends |
-| `speech` | **auto**, european, world, hindi, tamil | Which speech model to use |
-| `language` | **auto**, or a code such as en, ta or hi | The language to expect in every watch. For just one, name it when you start |
+| `speech` | **default**, or a folder | The built-in speech model, or one of your own, see above |
 | `titles` | **on**, off | Read the title of the window you picked, to notice a new video and get names right |
 
 They live in `~/.config/spectacles/settings.json`.
@@ -138,7 +137,7 @@ They live in `~/.config/spectacles/settings.json`.
 - Your screen is compared with itself on your computer two to four times a second. Claude gets a picture only when something has changed and settled, or on your interval.
 - Pictures that Claude looks at go to Anthropic as part of your conversation, like any image you paste. Claude Code also keeps copies on your computer, in its folder for that conversation under `~/.claude/projects`. Those stay after you stop.
 - The plugin's own files wait in a private folder that only your user account can open, in memory where your system provides it. The newest 12 files are kept, and all are deleted when watching stops.
-- The record is separate. It holds copies of the pictures Claude got and the transcript, in `~/.cache/spectacles/record`, which only your user account can open. It is deleted when the Claude session ends, unless you choose to keep it for a week. If the session ends badly, it is deleted the next time you start Claude Code a day or more later. Pictures take up to 500 MB, then the oldest go. Set `record` to off to keep none.
+- The record is separate. It holds copies of the pictures Claude got and the transcript, in `~/.cache/spectacles/record`, which only your user account can open. It is deleted when the Claude session ends, unless you choose to keep it for a day, a week or a month. What is past that time goes when you next start Claude Code or a watch. If the session ends badly, it is deleted the next time you start Claude Code a day or more later. Pictures take up to 500 MB, then the oldest go. Set `record` to off to keep none.
 - If you clicked a window or a video on X11, Claude also gets that window's title, which can name the page you have open. Set `titles` to off to stop that.
 - Nothing is captured while paused, or while Claude is disconnected. After five minutes without Claude, watching ends.
 - The plugin itself makes no network connections, except to download the speech engine if you agree to it.
@@ -157,7 +156,7 @@ The numbers come from the files Claude Code keeps of its own conversations. The 
 
 - `agents/watcher.md` is the helper agent. Its only tool is "wait for the next look", so nothing on your screen can talk it into doing anything but speak. `scripts/watch.py _tools` is the small local server behind that tool. Claude Code runs it whenever the plugin is on, and it does nothing until you start watching.
 - `scripts/watch.py` draws the box and takes the pictures. It runs in the background only while you are watching.
-- With sound on, the same program starts a second copy of itself that listens. It uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) with the Silero, CED, [WeSpeaker](https://github.com/wenet-e2e/wespeaker) CAM++ and [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA, CC BY 4.0), Whisper or [IndicConformer](https://huggingface.co/ai4bharat) (AI4Bharat, MIT) models. They come from PyPI, the sherpa-onnx releases on GitHub and, for Hindi and Tamil, [a repackaged version](https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx) on Hugging Face. Each file is pinned to one version, and is thrown away if its SHA-256 fingerprint doesn't match.
+- With sound on, the same program starts a second copy of itself that listens. It uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) with the Silero, CED, [WeSpeaker](https://github.com/wenet-e2e/wespeaker) CAM++ and [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA, CC BY 4.0) models. They come from PyPI and the sherpa-onnx releases on GitHub. Each file is pinned to one version, and is thrown away if its SHA-256 fingerprint doesn't match.
 - `hooks/keep_up.py` runs when you send a message and when Claude finishes answering. If that conversation is the one watching, it adds the fresh picture and transcript to your message, and shows answers to questions typed on the frame. When that conversation ends, it stops the watch and deletes the record. In any other conversation it does nothing.
 - `hooks/allow.py` runs when Claude uses a `python3` command, opens a PNG from a folder named `live` or `record`, or the helper asks for the next look. It skips the permission prompt for exactly three things: opening a picture from your box, this plugin's own follow-up commands such as pause and stop, and the helper's one tool. It has no say in anything else. Starting a watch always needs you to draw the box. Turning sound on later, downloading the speech engine, and changing the `record` or `titles` settings are never skipped.
 
