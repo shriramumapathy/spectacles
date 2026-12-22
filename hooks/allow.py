@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Skip the permission prompt for two things only: opening a frame this plugin
+just saved, and running this plugin's own follow-up commands. Anything else
+gets no opinion, so Claude Code's normal rules apply.
+
+Starting a watch is not on the list, and it always needs the user to draw a box.
+"""
+
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from watcher import runtime  # noqa: E402
+
+SCRIPT = os.path.join(ROOT, "scripts", "watch.py")
+COMMAND = re.compile(
+    r'python3 "?' + re.escape(SCRIPT) + r'"? '
+    r"(?:events|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval)| --every [0-9]{1,4}[sm]?)+)")
+FRAME = re.compile(r"([0-9]{4,})(?:-close)?\.png")
+
+
+def verdict(call):
+    tool, data = call.get("tool_name"), call.get("tool_input") or {}
+    if tool == "Read":
+        path = data.get("file_path") or ""
+        name = FRAME.fullmatch(os.path.basename(path))
+        if name and os.path.dirname(path) == runtime.frames() and not os.path.islink(path):
+            # Claude is opening this frame, so the watcher may send another.
+            runtime.ask(timeout=1, do="seen", look=int(name.group(1)))
+            return "a frame from the box the user chose"
+    elif tool in ("Bash", "Monitor") and COMMAND.fullmatch((data.get("command") or "").strip()):
+        return "a follow-up command for the box the user chose"
+    return None
+
+
+def main():
+    try:
+        reason = verdict(json.load(sys.stdin))
+    except (ValueError, OSError):
+        return
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "allow",
+            "permissionDecisionReason": reason}}))
+
+
+if __name__ == "__main__":
+    main()

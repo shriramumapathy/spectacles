@@ -1,0 +1,12 @@
+{
+  "name": "spectacles",
+  "owner": { "name": "Spectacles for Claude" },
+  "description": "Let Claude watch one box of your screen.",
+  "plugins": [
+    {
+      "name": "spectacles",
+      "source": "./",
+      "description": "Draw a box on your screen and Claude watches it live, commenting in the chat until you stop it."
+    }
+  ]
+}

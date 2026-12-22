@@ -1,0 +1,8 @@
+{
+  "name": "spectacles",
+  "displayName": "Spectacles for Claude",
+  "version": "0.1.0",
+  "description": "Draw a box on your screen and Claude watches it live, commenting in the chat on whatever you asked it to look for, until you stop it. Linux.",
+  "license": "MIT",
+  "keywords": ["screen", "watch", "vision", "live", "monitor", "linux"]
+}

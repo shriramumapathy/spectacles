@@ -1,0 +1,317 @@
+"""The small part of Xlib and cairo this plugin needs, through ctypes."""
+
+import ctypes as C
+import ctypes.util
+
+from . import NAME
+
+ulong, long_, uint, int_ = C.c_ulong, C.c_long, C.c_uint, C.c_int
+P = C.c_void_p
+
+
+class Missing(Exception):
+    """A system library is not installed."""
+
+
+def _load(name, soname, package):
+    for candidate in (soname, ctypes.util.find_library(name)):
+        if candidate:
+            try:
+                return C.CDLL(candidate)
+            except OSError:
+                pass
+    raise Missing(f"{soname} is missing. Install it with your package manager (Debian and Ubuntu: {package}).")
+
+
+class SetWindowAttributes(C.Structure):
+    _fields_ = [
+        ("background_pixmap", ulong), ("background_pixel", ulong), ("border_pixmap", ulong),
+        ("border_pixel", ulong), ("bit_gravity", int_), ("win_gravity", int_),
+        ("backing_store", int_), ("backing_planes", ulong), ("backing_pixel", ulong),
+        ("save_under", int_), ("event_mask", long_), ("do_not_propagate_mask", long_),
+        ("override_redirect", int_), ("colormap", ulong), ("cursor", ulong),
+    ]
+
+
+class WindowAttributes(C.Structure):
+    _fields_ = [
+        ("x", int_), ("y", int_), ("width", int_), ("height", int_), ("border_width", int_),
+        ("depth", int_), ("visual", P), ("root", ulong), ("klass", int_), ("bit_gravity", int_),
+        ("win_gravity", int_), ("backing_store", int_), ("backing_planes", ulong),
+        ("backing_pixel", ulong), ("save_under", int_), ("colormap", ulong),
+        ("map_installed", int_), ("map_state", int_), ("all_event_masks", long_),
+        ("your_event_mask", long_), ("do_not_propagate_mask", long_), ("override_redirect", int_),
+        ("screen", P),
+    ]
+
+
+class InputEvent(C.Structure):
+    """Key, button and motion events share this layout; detail is keycode or button."""
+    _fields_ = [
+        ("type", int_), ("serial", ulong), ("send_event", int_), ("display", P), ("window", ulong),
+        ("root", ulong), ("subwindow", ulong), ("time", ulong), ("x", int_), ("y", int_),
+        ("x_root", int_), ("y_root", int_), ("state", uint), ("detail", uint), ("same_screen", int_),
+    ]
+
+
+class AnyEvent(C.Structure):
+    _fields_ = [("type", int_), ("serial", ulong), ("send_event", int_), ("display", P), ("window", ulong)]
+
+
+class Event(C.Union):
+    _fields_ = [("type", int_), ("any", AnyEvent), ("input", InputEvent), ("pad", long_ * 24)]
+
+
+class ErrorEvent(C.Structure):
+    _fields_ = [("type", int_), ("display", P), ("resourceid", ulong), ("serial", ulong),
+                ("error_code", C.c_ubyte), ("request_code", C.c_ubyte), ("minor_code", C.c_ubyte)]
+
+
+class ImageHead(C.Structure):
+    """The leading public fields of XImage."""
+    _fields_ = [
+        ("width", int_), ("height", int_), ("xoffset", int_), ("format", int_), ("data", P),
+        ("byte_order", int_), ("bitmap_unit", int_), ("bitmap_bit_order", int_), ("bitmap_pad", int_),
+        ("depth", int_), ("bytes_per_line", int_), ("bits_per_pixel", int_), ("red_mask", ulong),
+        ("green_mask", ulong), ("blue_mask", ulong), ("obdata", P), ("create_image", P),
+        ("destroy_image", C.CFUNCTYPE(int_, P)),
+    ]
+
+
+class MonitorInfo(C.Structure):
+    _fields_ = [("name", ulong), ("primary", int_), ("automatic", int_), ("noutput", int_),
+                ("x", int_), ("y", int_), ("width", int_), ("height", int_), ("mwidth", int_),
+                ("mheight", int_), ("outputs", P)]
+
+
+class TextExtents(C.Structure):
+    _fields_ = [(n, C.c_double) for n in
+                ("x_bearing", "y_bearing", "width", "height", "x_advance", "y_advance")]
+
+
+KEY_PRESS, BUTTON_PRESS, BUTTON_RELEASE, MOTION, EXPOSE, CONFIGURE = 2, 4, 5, 6, 12, 22
+MASK_KEY, MASK_PRESS, MASK_RELEASE, MASK_MOTION = 1, 4, 8, 64
+MASK_EXPOSE, MASK_STRUCTURE = 1 << 15, 1 << 17
+CW_BACK_PIXEL, CW_OVERRIDE, CW_EVENTS, CW_CURSOR = 2, 1 << 9, 1 << 11, 1 << 14
+CURSOR_CROSSHAIR, CURSOR_HAND = 34, 60
+KEY_ESCAPE, KEY_A, STATE_CONTROL = 0xFF1B, 0x61, 4
+ZPIXMAP, ALL_PLANES, VIEWABLE = 2, 0xFFFFFFFFFFFFFFFF, 2
+
+_ERROR_HANDLER = C.CFUNCTYPE(int_, P, C.POINTER(ErrorEvent))
+_IO_HANDLER = C.CFUNCTYPE(int_, P)
+
+
+def _bind(lib, table):
+    for name, (res, args) in table.items():
+        fn = getattr(lib, name)
+        fn.restype, fn.argtypes = res, args
+
+
+class Display:
+    """A connection to the X server (or to XWayland)."""
+
+    def __init__(self, on_lost=None):
+        self.x = x = _load("X11", "libX11.so.6", "libx11-6")
+        self.rr = _load("Xrandr", "libXrandr.so.2", "libxrandr2")
+        d, w = P, ulong
+        _bind(x, {
+            "XOpenDisplay": (P, [C.c_char_p]), "XDefaultRootWindow": (w, [d]),
+            "XDefaultScreen": (int_, [d]), "XDefaultVisual": (P, [d, int_]),
+            "XConnectionNumber": (int_, [d]), "XPending": (int_, [d]),
+            "XNextEvent": (int_, [d, C.POINTER(Event)]), "XFlush": (int_, [d]),
+            "XSync": (int_, [d, int_]), "XMapWindow": (int_, [d, w]), "XMapRaised": (int_, [d, w]),
+            "XUnmapWindow": (int_, [d, w]), "XDestroyWindow": (int_, [d, w]),
+            "XRaiseWindow": (int_, [d, w]),
+            "XMoveResizeWindow": (int_, [d, w, int_, int_, uint, uint]),
+            "XCreateWindow": (w, [d, w, int_, int_, uint, uint, uint, int_, uint, P, ulong,
+                                  C.POINTER(SetWindowAttributes)]),
+            "XGetWindowAttributes": (int_, [d, w, C.POINTER(WindowAttributes)]),
+            "XTranslateCoordinates": (int_, [d, w, w, int_, int_, C.POINTER(int_), C.POINTER(int_),
+                                             C.POINTER(w)]),
+            "XGetImage": (C.POINTER(ImageHead), [d, w, int_, int_, uint, uint, ulong, int_]),
+            "XGrabPointer": (int_, [d, w, int_, uint, int_, int_, w, w, ulong]),
+            "XGrabKeyboard": (int_, [d, w, int_, int_, int_, ulong]),
+            "XUngrabPointer": (int_, [d, ulong]), "XUngrabKeyboard": (int_, [d, ulong]),
+            "XCreateFontCursor": (w, [d, uint]),
+            "XLookupKeysym": (ulong, [C.POINTER(InputEvent), int_]),
+            "XInternAtom": (ulong, [d, C.c_char_p, int_]),
+            "XGetWindowProperty": (int_, [d, w, ulong, long_, long_, int_, ulong, C.POINTER(ulong),
+                                          C.POINTER(int_), C.POINTER(ulong), C.POINTER(ulong),
+                                          C.POINTER(P)]),
+            "XChangeProperty": (int_, [d, w, ulong, ulong, int_, int_, P, int_]),
+            "XStoreName": (int_, [d, w, C.c_char_p]), "XFree": (int_, [P]),
+            "XResourceManagerString": (C.c_char_p, [d]),
+            "XSetErrorHandler": (P, [_ERROR_HANDLER]), "XSetIOErrorHandler": (P, [_IO_HANDLER]),
+            "XCloseDisplay": (int_, [d]),
+        })
+        _bind(self.rr, {
+            "XRRGetMonitors": (C.POINTER(MonitorInfo), [d, w, int_, C.POINTER(int_)]),
+            "XRRFreeMonitors": (None, [C.POINTER(MonitorInfo)]),
+        })
+        self.d = x.XOpenDisplay(None)
+        if not self.d:
+            raise ConnectionError("no X display")
+        # A window can vanish between listing and asking about it. That is
+        # normal, so errors are counted rather than fatal.
+        self.errors = 0
+        self._on_error = _ERROR_HANDLER(self._count_error)
+        x.XSetErrorHandler(self._on_error)
+        self._on_io = _IO_HANDLER(lambda _d: (on_lost and on_lost(), 0)[1])
+        x.XSetIOErrorHandler(self._on_io)
+        self.root = x.XDefaultRootWindow(self.d)
+        self.screen = x.XDefaultScreen(self.d)
+        self.visual = x.XDefaultVisual(self.d, self.screen)
+        self.fd = x.XConnectionNumber(self.d)
+
+    def _count_error(self, _display, _event):
+        self.errors += 1
+        return 0
+
+    def size(self):
+        a = self.attributes(self.root)
+        return a.width, a.height
+
+    def attributes(self, win):
+        a = WindowAttributes()
+        return a if self.x.XGetWindowAttributes(self.d, win, C.byref(a)) else None
+
+    def rect(self, win):
+        """Window rectangle in root coordinates, or None."""
+        a = self.attributes(win)
+        if not a:
+            return None
+        x, y, child = int_(), int_(), ulong()
+        if not self.x.XTranslateCoordinates(self.d, win, self.root, 0, 0, C.byref(x), C.byref(y),
+                                            C.byref(child)):
+            return None
+        return x.value, y.value, a.width, a.height
+
+    def monitors(self):
+        n = int_()
+        found = self.rr.XRRGetMonitors(self.d, self.root, 1, C.byref(n))
+        out = [(m.x, m.y, m.width, m.height) for m in found[:n.value]] if found else []
+        if found:
+            self.rr.XRRFreeMonitors(found)
+        return out or [(0, 0) + self.size()]
+
+    def atom(self, name):
+        return self.x.XInternAtom(self.d, name.encode(), 0)
+
+    def windows(self):
+        """Visible application windows, topmost first."""
+        kind, fmt, count, rest, data = ulong(), int_(), ulong(), ulong(), P()
+        self.x.XGetWindowProperty(self.d, self.root, self.atom("_NET_CLIENT_LIST_STACKING"), 0, 4096,
+                                  0, 0, C.byref(kind), C.byref(fmt), C.byref(count), C.byref(rest),
+                                  C.byref(data))
+        if not data:
+            return []
+        ids = C.cast(data, C.POINTER(ulong))[:count.value] if fmt.value == 32 else []
+        self.x.XFree(data)
+        out = []
+        for win in reversed(ids):
+            a = self.attributes(win)
+            if a and a.map_state == VIEWABLE:
+                rect = self.rect(win)
+                if rect:
+                    out.append(rect)
+        return out
+
+    def scale(self):
+        """UI scale from the desktop's font DPI."""
+        text = self.x.XResourceManagerString(self.d) or b""
+        for line in text.decode("latin-1").splitlines():
+            if line.lower().startswith("xft.dpi:"):
+                try:
+                    return min(4.0, max(1.0, float(line.split(":")[1]) / 96))
+                except ValueError:
+                    break
+        return 1.0
+
+    def window(self, rect, events, override=True, cursor=0):
+        x, y, w, h = rect
+        attrs = SetWindowAttributes(background_pixel=0, override_redirect=int(override),
+                                    event_mask=events, cursor=cursor)
+        mask = CW_BACK_PIXEL | CW_OVERRIDE | CW_EVENTS | (CW_CURSOR if cursor else 0)
+        win = self.x.XCreateWindow(self.d, self.root, x, y, max(1, w), max(1, h), 0, 0, 1, None,
+                                   mask, C.byref(attrs))
+        self.x.XStoreName(self.d, win, NAME.encode())
+        return win
+
+    def make_fullscreen(self, win):
+        state = (ulong * 1)(self.atom("_NET_WM_STATE_FULLSCREEN"))
+        self.x.XChangeProperty(self.d, win, self.atom("_NET_WM_STATE"), 4, 32, 0, state, 1)
+
+    def cursor(self, shape):
+        return self.x.XCreateFontCursor(self.d, shape)
+
+    def grab_pixels(self, rect):
+        """Tightly packed BGRX bytes for a root rectangle, or None if it failed."""
+        x, y, w, h = rect
+        image = self.x.XGetImage(self.d, self.root, x, y, w, h, ALL_PLANES, ZPIXMAP)
+        if not image:
+            return None
+        head = image.contents
+        try:
+            if (head.bits_per_pixel, head.byte_order, head.red_mask) != (32, 0, 0xFF0000):
+                raise Missing(f"This display uses an unsupported color format ({head.depth}-bit). "
+                              "A standard 24-bit desktop is needed.")
+            raw = C.string_at(head.data, head.bytes_per_line * h)
+            if head.bytes_per_line != w * 4:
+                raw = b"".join(raw[r * head.bytes_per_line:r * head.bytes_per_line + w * 4]
+                               for r in range(h))
+            return raw
+        finally:
+            head.destroy_image(C.cast(image, P))
+
+    def events(self):
+        while self.x.XPending(self.d):
+            event = Event()
+            self.x.XNextEvent(self.d, C.byref(event))
+            yield event
+
+    def keysym(self, event):
+        return self.x.XLookupKeysym(C.byref(event.input), 0)
+
+
+class Cairo:
+    """Thin wrapper: cairo.fn(cr, ...) calls cairo_fn with the right types."""
+
+    def __init__(self):
+        self.lib = lib = _load("cairo", "libcairo.so.2", "libcairo2")
+        f = C.c_double
+        _bind(lib, {
+            "cairo_xlib_surface_create": (P, [P, ulong, P, int_, int_]),
+            "cairo_xlib_surface_set_size": (None, [P, int_, int_]),
+            "cairo_image_surface_create_for_data": (P, [P, int_, int_, int_, int_]),
+            "cairo_surface_create_similar": (P, [P, int_, int_, int_]),
+            "cairo_surface_destroy": (None, [P]), "cairo_surface_flush": (None, [P]),
+            "cairo_create": (P, [P]), "cairo_destroy": (None, [P]),
+            "cairo_save": (None, [P]), "cairo_restore": (None, [P]),
+            "cairo_set_source_rgba": (None, [P, f, f, f, f]),
+            "cairo_set_source_surface": (None, [P, P, f, f]),
+            "cairo_scale": (None, [P, f, f]), "cairo_translate": (None, [P, f, f]),
+            "cairo_rectangle": (None, [P, f, f, f, f]), "cairo_clip": (None, [P]),
+            "cairo_move_to": (None, [P, f, f]), "cairo_line_to": (None, [P, f, f]),
+            "cairo_close_path": (None, [P]), "cairo_fill": (None, [P]), "cairo_paint": (None, [P]),
+            "cairo_set_fill_rule": (None, [P, int_]),
+            "cairo_select_font_face": (None, [P, C.c_char_p, int_, int_]),
+            "cairo_set_font_size": (None, [P, f]), "cairo_show_text": (None, [P, C.c_char_p]),
+            "cairo_text_extents": (None, [P, C.c_char_p, C.POINTER(TextExtents)]),
+        })
+
+    def __getattr__(self, name):
+        return getattr(self.lib, "cairo_" + name)
+
+    def font(self, cr, size, bold=False):
+        self.select_font_face(cr, b"sans-serif", 0, int(bold))
+        self.set_font_size(cr, size)
+
+    def text_width(self, cr, text):
+        e = TextExtents()
+        self.text_extents(cr, text.encode(), C.byref(e))
+        return e.x_advance
+
+    def text(self, cr, x, y, text, rgb, alpha=1.0):
+        self.set_source_rgba(cr, *rgb, alpha)
+        self.move_to(cr, x, y)
+        self.show_text(cr, text.encode())

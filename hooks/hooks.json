@@ -1,0 +1,38 @@
+{
+  "description": "Lets Claude open the frames of the box you chose without asking each time",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Read(//**/live/*.png)",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(python3 *)",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Monitor(python3 *)",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
