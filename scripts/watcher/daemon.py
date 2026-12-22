@@ -6,10 +6,13 @@ import select
 import shutil
 import signal
 import socket
+import subprocess
+import sys
 import time
 
-from . import SLUG, png, runtime, ui
+from . import SLUG, hearing, png, runtime, ui
 from .detect import Detector, describe
+from .film import Reel
 from .sources import Cancelled, SourceError, open_source
 from .xlib import Cairo, Display, Missing
 
@@ -25,12 +28,21 @@ MODES = {
     "quiet": {"settle": 0.8, "gap": 5.0, "busy": 20.0},
     "narrate": {"settle": 0.8, "gap": 8.0, "busy": 12.0},
     "interval": {"settle": 0.0, "gap": 0.0, "busy": 0.0},
+    "video": {"settle": 0.0, "gap": 0.0, "busy": 0.0},
 }
+EVERY = {"interval": 30.0, "video": 15.0}
+HEARD_EVERY = 15        # seconds between batches of speech when there is no picture to go with it
+LINE = 380              # longest line sent to the chat
 
 
 class Watcher:
-    def __init__(self, mode, every):
-        self.mode, self.every = mode, every
+    def __init__(self, mode, every, sound=False):
+        self.mode, self.every, self.sound = mode, every, sound
+        self.ears = None            # the listening process, only while Claude may hear
+        self.ears_buffer = b""
+        self.heard = []             # (time, words)
+        self.noises = []            # names, in order, once each
+        self.last_heard = 0.0
         self.running, self.paused = True, False
         self.looks = 0
         self.frame = self.source = self.server = None
@@ -72,8 +84,9 @@ class Watcher:
         self.server.bind(path)
         os.chmod(path, 0o600)
         self.server.listen(8)
-        self.frame = ui.Frame(self.display, self.cairo, self.box, self.mode)
+        self.frame = ui.Frame(self.display, self.cairo, self.box, self.mode, self.sound)
         self.detector = self._detector()
+        self.reel = Reel(self.cairo, self.width, self.height)
 
     def _detector(self):
         return Detector(self.width, self.height, **MODES[self.mode])
@@ -90,6 +103,8 @@ class Watcher:
                 next_tick = now + TICK
                 self._tick(now)
             fds = [self.display.fd, self.server] + self.clients + ([self.listener] if self.listener else [])
+            if self.ears:
+                fds.append(self.ears.stdout)
             ready, _, _ = select.select(fds, [], [], max(0.0, next_tick - time.monotonic()))
             for event in self.display.events():
                 action = self.frame.handle(event)
@@ -98,7 +113,9 @@ class Watcher:
                 elif action == "toggle":
                     self._pause(not self.paused, "by the user, on the frame")
             for sock in ready:
-                if sock is self.server:
+                if self.ears and sock is self.ears.stdout:
+                    self._listen()
+                elif sock is self.server:
                     client, _ = self.server.accept()
                     client.settimeout(2)
                     self.clients.append(client)
@@ -122,6 +139,10 @@ class Watcher:
         raw = self._grab()
         if raw is None:
             return
+        if self.mode == "video":
+            return self._film(now, raw)
+        if now - self.last_heard >= HEARD_EVERY:
+            self._tell_heard(now)
         self.detector.feed(now, raw)
         if self.unseen and now - self.unseen[1] < UNSEEN:
             return
@@ -135,9 +156,107 @@ class Watcher:
         elif self.detector.ready(now):
             self._look(now, raw)
 
+    def _film(self, now, raw):
+        """Video: gather stills, then hand over a strip with what was said."""
+        self.detector.prev = None
+        self.reel.add(time.time(), raw)
+        if self.last_interval is None:
+            self.last_interval = now
+            return self._strip(now, raw)
+        if now - self.last_interval < self.every or (self.unseen and now - self.unseen[1] < UNSEEN):
+            return
+        self.last_interval = now
+        if self.reel.moved():
+            self._strip(now, raw)
+        else:
+            self.reel.shots.clear()     # paused, or a still picture
+            self._tell_heard(now)
+
+    def _strip(self, now, raw):
+        first = self.reel.last is None
+        times, pixels, width, height = self.reel.cut(raw)
+        self.looks += 1
+        path = self._save(f"{self.looks:04d}.png", pixels, width, height)
+        self._prune()
+        self.unseen = (self.looks, now)
+        self.frame.update(looks=self.looks)
+        if first:
+            what = "first look at the video"
+        elif len(times) == 1:
+            what = "video, 1 still, the picture barely moved"
+        else:
+            stamps = ", ".join(self._clock(t)[3:] for t in times)
+            what = f"video, {len(times)} stills in reading order, taken at {stamps} (minutes:seconds)"
+        self._tell_heard(now)
+        self._say(f"look {self.looks} ({self._clock()}): {what}. Read {path}")
+
+    # hearing
+
+    def _tune(self):
+        """Run the listening process exactly when Claude may hear."""
+        want = bool(self.sound and self.listener and not self.paused and self.running)
+        if want and not self.ears:
+            self.ears_buffer = b""
+            self.ears = subprocess.Popen(
+                [hearing.python() or sys.executable, os.path.abspath(sys.argv[0]), "_listen"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            os.set_blocking(self.ears.stdout.fileno(), False)
+        elif not want and self.ears:
+            self.ears.kill()
+            self.ears.wait()
+            self.ears.stdin.close()
+            self.ears.stdout.close()
+            self.ears = None
+
+    def _listen(self):
+        data = self.ears.stdout.read(65536)
+        if data is None:
+            return
+        if not data:
+            return self._deaf("the listening process quit")
+        self.ears_buffer += data
+        *lines, self.ears_buffer = self.ears_buffer.split(b"\n")
+        for line in lines:
+            try:
+                note = json.loads(line)
+            except ValueError:
+                continue
+            kind = note.get("kind")
+            if kind == "said":
+                self.heard.append((note["at"], note["text"]))
+            elif kind == "sounds":
+                self.noises += [n for n in note["names"] if n not in self.noises]
+            elif kind == "skipped":
+                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)"))
+            elif kind == "failed":
+                return self._deaf(note.get("why", "unknown reason"))
+
+    def _deaf(self, why):
+        self.sound = False
+        self._tune()
+        self.frame.set_sound(False)
+        self._say(f"hearing stopped: {why} Watching goes on without sound.")
+
+    def _tell_heard(self, now):
+        """Send what was said since last time, in lines short enough to arrive whole."""
+        self.last_heard = now
+        heard, self.heard = self.heard, []
+        noises, self.noises = self.noises, []
+        line = ""
+        for at, words in heard:
+            piece = f"{self._clock(at)[3:]} \u201c{words}\u201d"
+            if line and len(line) + len(piece) > LINE:
+                self._say(f"heard: {line}")
+                line = ""
+            line += (" " if line else "") + piece
+        if line:
+            self._say(f"heard: {line}")
+        if noises:
+            self._say(f"sounds: {', '.join(noises[:6])}")
+
     def _grab(self):
         raw = self.source.grab()
-        hidden = self.frame.covered()
+        hidden = self.frame.covered(exact=self.mode == "video")
         if raw is None or not hidden:
             return raw
         # Blank our own controls so Claude never comments on them.
@@ -154,8 +273,8 @@ class Watcher:
     # looks
 
     @staticmethod
-    def _clock():
-        return time.strftime("%H:%M:%S")
+    def _clock(at=None):
+        return time.strftime("%H:%M:%S", time.localtime(at))
 
     def _save(self, name, raw, width, height):
         path = os.path.join(runtime.frames(), name)
@@ -178,15 +297,18 @@ class Watcher:
                 box = ui.clamp((x - pad, y - pad, w + 2 * pad, h + 2 * pad), (0, 0, self.width, self.height))
                 zoom = self._save(f"{self.looks:04d}-close.png", png.crop(raw, self.width, box), box[2], box[3])
                 text += f" or, for just the changed part at full detail, {zoom}"
-        while len(self.kept) > KEEP_FRAMES:
-            old = self.kept.pop(0)
-            if os.path.exists(old):
-                os.unlink(old)
+        self._prune()
         self.unseen = None if asked else (self.looks, now)
         self.frame.update(looks=self.looks)
         if not asked:
             self._say(text)
         return text
+
+    def _prune(self):
+        while len(self.kept) > KEEP_FRAMES:
+            old = self.kept.pop(0)
+            if os.path.exists(old):
+                os.unlink(old)
 
     # talking to Claude
 
@@ -216,7 +338,11 @@ class Watcher:
 
     def _show(self):
         state = ui.Frame.PAUSED if self.paused else ui.Frame.LIVE if self.listener else ui.Frame.WAITING
+        self.frame.set_sound(self.sound)
         self.frame.update(state=state, mode=self.mode)
+        if state != ui.Frame.LIVE:
+            self.heard, self.noises, self.reel.shots = [], [], []
+        self._tune()
 
     def _pause(self, paused, who):
         if paused != self.paused:
@@ -265,8 +391,10 @@ class Watcher:
             return self._status()
         if do == "set":
             mode = request.get("mode") or self.mode
+            if request.get("sound") is not None:
+                self.sound = bool(request["sound"])
             if mode in MODES:
-                self.every = request.get("every") or self.every
+                self.every = request.get("every") or (self.every if mode == self.mode else EVERY.get(mode, self.every))
                 self.last_interval = None
                 if mode != self.mode:
                     self.mode = mode
@@ -287,7 +415,7 @@ class Watcher:
 
     def _status(self):
         return {"ok": True, "state": self.frame.state, "mode": self.mode, "every": self.every,
-                "looks": self.looks, "width": self.width, "height": self.height}
+                "sound": self.sound, "looks": self.looks, "width": self.width, "height": self.height}
 
     # teardown
 
@@ -297,6 +425,8 @@ class Watcher:
         os._exit(1)
 
     def _cleanup(self, reason):
+        self.running = False
+        self._tune()
         if self.listener:
             self._say(f"ended: {reason}, after {self.looks} look{'' if self.looks == 1 else 's'}")
         if self.server:
@@ -315,9 +445,9 @@ class Watcher:
         self._cleanup(self.reason)
 
 
-def serve(mode, every, tell):
+def serve(mode, every, sound, tell):
     """Run a watcher. tell(dict) reports once: ready, cancelled or error."""
-    watcher = Watcher(mode, every)
+    watcher = Watcher(mode, every, sound)
     told = False
     try:
         watcher.open()

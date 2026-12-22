@@ -89,9 +89,9 @@ class TextExtents(C.Structure):
                 ("x_bearing", "y_bearing", "width", "height", "x_advance", "y_advance")]
 
 
-KEY_PRESS, BUTTON_PRESS, BUTTON_RELEASE, MOTION, EXPOSE, CONFIGURE = 2, 4, 5, 6, 12, 22
+KEY_PRESS, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE, EXPOSE, CONFIGURE = 2, 4, 5, 6, 7, 8, 12, 22
 MASK_KEY, MASK_PRESS, MASK_RELEASE, MASK_MOTION = 1, 4, 8, 64
-MASK_EXPOSE, MASK_STRUCTURE = 1 << 15, 1 << 17
+MASK_ENTER, MASK_LEAVE, MASK_EXPOSE, MASK_STRUCTURE = 16, 32, 1 << 15, 1 << 17
 CW_BACK_PIXEL, CW_OVERRIDE, CW_EVENTS, CW_CURSOR = 2, 1 << 9, 1 << 11, 1 << 14
 CURSOR_CROSSHAIR, CURSOR_HAND = 34, 60
 KEY_ESCAPE, KEY_A, STATE_CONTROL = 0xFF1B, 0x61, 4
@@ -301,6 +301,15 @@ class Cairo:
 
     def __getattr__(self, name):
         return getattr(self.lib, "cairo_" + name)
+
+    def image(self, pixels, width, height):
+        """A surface over BGRX pixels. A bytearray can be drawn on; bytes are only read.
+        The caller keeps the pixels alive until the surface is destroyed."""
+        if isinstance(pixels, bytearray):
+            address = C.addressof((C.c_char * len(pixels)).from_buffer(pixels))
+        else:
+            address = C.cast(C.c_char_p(pixels), P)
+        return self.image_surface_create_for_data(address, 1, width, height, width * 4)
 
     def font(self, cr, size, bold=False):
         self.select_font_face(cr, b"sans-serif", 0, int(bold))

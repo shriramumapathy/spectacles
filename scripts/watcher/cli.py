@@ -6,8 +6,8 @@ import os
 import subprocess
 import sys
 
-from . import NAME, __version__, runtime
-from .daemon import MODES, serve
+from . import NAME, SLUG, __version__, hearing, runtime
+from .daemon import EVERY, MODES, serve
 
 PYTHONS = ("/usr/bin/python3", "/usr/bin/python3.14", "/usr/bin/python3.13", "/usr/bin/python3.12",
            "/usr/bin/python3.11", "/usr/bin/python3.10", "/usr/bin/python3.9")
@@ -54,10 +54,20 @@ def python_for_portal():
     return None
 
 
+def needs_hearing():
+    print("NEEDS SETUP: hearing is not installed, so nothing was changed. Ask the user first. "
+          f"English only is a {hearing.DOWNLOAD_MB['english']} MB download (hearing install english); "
+          f"other languages, or a mix, is {hearing.DOWNLOAD_MB['any']} MB (hearing install any).")
+    return 1
+
+
 def start(args):
     problem = cannot_watch()
     if problem:
         return fail(problem)
+    if args.sound and not hearing.chosen():
+        return needs_hearing()
+    args.every = args.every or EVERY.get(args.mode, 30.0)
     python = sys.executable
     from .sources import is_wayland
     if is_wayland():
@@ -67,7 +77,8 @@ def start(args):
                         "manager (Debian and Ubuntu: python3-gi gir1.2-gst-plugins-base-1.0 "
                         "gstreamer1.0-pipewire).")
     read, write = os.pipe()
-    command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every), str(write)]
+    command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every),
+               str(int(args.sound)), str(write)]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[write],
                          start_new_session=True, cwd="/")
@@ -80,8 +91,9 @@ def start(args):
         return 0
     if reply.get("error"):
         return fail(reply["error"])
-    every = f", every {args.every:g}s" if args.mode == "interval" else ""
-    print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
+    every = f", every {args.every:g}s" if args.mode in EVERY else ""
+    sound = " With sound." if args.sound else ""
+    print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}.{sound} "
           "Nothing is captured until the events command is attached.")
     return 0
 
@@ -90,7 +102,7 @@ def run_serve(args):
     def tell(message):
         with os.fdopen(args.fd, "w") as pipe:
             pipe.write(json.dumps(message) + "\n")
-    serve(args.mode, args.every, tell)
+    serve(args.mode, args.every, bool(args.sound), tell)
     return 0
 
 
@@ -106,7 +118,7 @@ def events(_args):
     with sock, sock.makefile("r", encoding="utf-8") as lines:
         try:
             for line in lines:
-                ended = "] ended:" in line
+                ended = line.startswith(f"[{SLUG}] ended:")
                 print(line, end="", flush=True)
         except OSError:
             pass
@@ -118,9 +130,38 @@ def events(_args):
     return 0
 
 
+def run_listen(_args):
+    from .ears import listen
+    return listen(hearing.chosen())
+
+
+def run_hearing(args):
+    if args.what == "remove":
+        print("Removed." if hearing.remove() else "It was not installed.")
+    elif args.what == "install":
+        try:
+            hearing.install(args.language, say=lambda text: print(text, flush=True))
+        except (hearing.HearingError, OSError) as error:
+            print(f"NOT INSTALLED: {error}")
+            return 1
+        print("INSTALLED: hearing is ready.")
+    else:
+        now = hearing.chosen()
+        print({None: "Hearing is not installed.", "english": "Hearing is ready, for English.",
+               "any": "Hearing is ready, for any language."}[now])
+    return 0
+
+
 def fail(message):
     print(f"CANNOT WATCH: {message}")
     return 1
+
+
+def change(args):
+    if args.sound == "on" and not hearing.chosen():
+        return needs_hearing()
+    sound = None if args.sound is None else args.sound == "on"
+    return show(runtime.ask(do="set", mode=args.mode, every=args.every, sound=sound))
 
 
 def show(reply):
@@ -133,8 +174,9 @@ def show(reply):
     if "text" in reply:
         print(reply["text"])
     elif "state" in reply:
-        every = f" every {reply['every']:g}s" if reply["mode"] == "interval" else ""
-        print(f"{reply['state']}, mode {reply['mode']}{every}, {reply['looks']} looks, "
+        every = f" every {reply['every']:g}s" if reply["mode"] in EVERY else ""
+        sound = ", with sound" if reply["sound"] else ""
+        print(f"{reply['state']}, mode {reply['mode']}{every}{sound}, {reply['looks']} looks, "
               f"box {reply['width']}x{reply['height']}")
     else:
         looks = reply.get("looks", 0)
@@ -148,12 +190,18 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("start", help="let the user pick a box")
     p.add_argument("--mode", choices=MODES, default="quiet")
-    p.add_argument("--every", type=seconds, default=30.0)
+    p.add_argument("--every", type=seconds)
+    p.add_argument("--sound", action="store_true", help="also hear what the computer is playing")
     p.set_defaults(run=start)
     p = sub.add_parser("set", help="change mode while watching")
     p.add_argument("--mode", choices=MODES)
     p.add_argument("--every", type=seconds)
-    p.set_defaults(run=lambda a: show(runtime.ask(do="set", mode=a.mode, every=a.every)))
+    p.add_argument("--sound", choices=("on", "off"))
+    p.set_defaults(run=change)
+    p = sub.add_parser("hearing", help="the optional speech engine")
+    p.add_argument("what", nargs="?", choices=("status", "install", "remove"), default="status")
+    p.add_argument("language", nargs="?", choices=hearing.LANGUAGES, default="english")
+    p.set_defaults(run=run_hearing)
     for name, text in (("stop", "stop watching and delete frames"), ("pause", "stop looking for now"),
                        ("resume", "look again"), ("status", "say what is going on"),
                        ("look", "take one look right now")):
@@ -164,8 +212,11 @@ def main(argv=None):
     p = sub.add_parser("_serve")
     p.add_argument("mode")
     p.add_argument("every", type=float)
+    p.add_argument("sound", type=int)
     p.add_argument("fd", type=int)
     p.set_defaults(run=run_serve)
+    p = sub.add_parser("_listen")
+    p.set_defaults(run=run_listen)
     args = parser.parse_args(argv)
     try:
         return args.run(args)

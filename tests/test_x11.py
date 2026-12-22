@@ -26,8 +26,7 @@ def pixels(path):
     return w, h, [raw[y * (w * 3 + 1) + 1:(y + 1) * (w * 3 + 1)] for y in range(h)]
 
 
-@unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "needs Xvfb and xdotool")
-class Desktop(unittest.TestCase):
+class Harness(unittest.TestCase):
     size = "1280x800"
 
     def setUp(self):
@@ -86,6 +85,9 @@ class Desktop(unittest.TestCase):
             time.sleep(0.1)
         return False
 
+
+@unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "needs Xvfb and xdotool")
+class Desktop(Harness):
     def test_box_is_exact_and_excludes_the_frame(self):
         self.assertIn("300x200", self.drag(200, 150, 500, 350))
         self.assertFalse(os.listdir(self.live), "captured before Claude was listening")

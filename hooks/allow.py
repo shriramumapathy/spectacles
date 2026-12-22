@@ -3,7 +3,8 @@
 just saved, and running this plugin's own follow-up commands. Anything else
 gets no opinion, so Claude Code's normal rules apply.
 
-Starting a watch is not on the list, and it always needs the user to draw a box.
+Not on the list: starting a watch (which always needs the user to draw a box),
+turning sound on, and downloading the speech engine.
 """
 
 import json
@@ -20,7 +21,7 @@ from watcher import runtime  # noqa: E402
 SCRIPT = os.path.join(ROOT, "scripts", "watch.py")
 COMMAND = re.compile(
     r'python3 "?' + re.escape(SCRIPT) + r'"? '
-    r"(?:events|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval)| --every [0-9]{1,4}[sm]?)+)")
+    r"(?:events|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?)+)")
 FRAME = re.compile(r"([0-9]{4,})(?:-close)?\.png")
 
 

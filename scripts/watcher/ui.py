@@ -265,8 +265,12 @@ class Frame:
     LIVE, PAUSED, WAITING = "live", "paused", "waiting"
     WORDS = {LIVE: "Claude can see this box", PAUSED: "Paused. Claude can't see",
              WAITING: "Waiting for Claude"}
+    HEARING = {LIVE: "Claude can see this and hear your computer", PAUSED: "Paused. Claude can't see or hear",
+               WAITING: "Waiting for Claude"}
+    FOLD = 4            # seconds before a tab that sits on the picture folds away
 
-    def __init__(self, display, cairo, box, mode):
+    def __init__(self, display, cairo, box, mode, sound=False):
+        self.sound = sound
         self.dp, self.cairo, self.box = display, cairo, box
         self.state, self.looks, self.phase, self.mode = self.WAITING, 0, 0, mode
         self.monitor = monitor_at(display.monitors(), box[0] + box[2] // 2, box[1] + box[3] // 2)
@@ -278,7 +282,9 @@ class Frame:
                      (x - t, y, t, h), (x + w, y, t, h)):
             self.strips.append((rect,) + self._make(rect, X.MASK_EXPOSE, 0))
         self.tab_rect = self._place_tab()
-        self.tab = self._make(self.tab_rect, X.MASK_EXPOSE | X.MASK_PRESS, display.cursor(X.CURSOR_HAND))
+        self.tab = self._make(self.tab_rect, X.MASK_EXPOSE | X.MASK_PRESS | X.MASK_ENTER | X.MASK_LEAVE,
+                              display.cursor(X.CURSOR_HAND))
+        self.folded, self.hovered, self.touched = False, False, time.monotonic()
         self.buttons = []
         self.raised = 0.0
         self.draw()
@@ -293,7 +299,7 @@ class Frame:
         """Above the box, else below it, else inside its top right corner."""
         x, y, w, h = self.box
         mx, my, mw, mh = self.monitor
-        tw, th = round(392 * self.s), round(30 * self.s)
+        tw, th = round((528 if self.sound else 392) * self.s), round(30 * self.s)
         left = max(mx, min(x - self.t, mx + mw - tw))
         if y - self.t - th >= my:
             return left, y - self.t - th, tw, th
@@ -301,12 +307,39 @@ class Frame:
             return left, y + h + self.t, tw, th
         return max(mx, min(x + w, mx + mw) - tw), max(my, y), tw, th
 
-    def covered(self):
-        """The part of the box the tab hides, relative to the box, or None."""
-        rect = clamp(self.tab_rect, self.box)
+    def covered(self, exact=False):
+        """The part of the box the tab hides, relative to the box, or None.
+        Unless exact, a folded tab counts as open, so folding never looks like news."""
+        rect = clamp(self._folded_rect() if exact and self.folded else self.tab_rect, self.box)
         if rect[2] <= 0 or rect[3] <= 0:
             return None
         return rect[0] - self.box[0], rect[1] - self.box[1], rect[2], rect[3]
+
+    def set_sound(self, sound):
+        if sound != self.sound:
+            self.sound = sound
+            self.tab_rect = self._place_tab()
+            self._shape()
+
+    def _folded_rect(self):
+        x, y, w, h = self.tab_rect
+        small = round(38 * self.s)
+        return x + w - small, y, small, h
+
+    def _shape(self):
+        """Fit the tab window to its open or folded size."""
+        x, y, w, h = self._folded_rect() if self.folded else self.tab_rect
+        self.dp.x.XMoveResizeWindow(self.dp.d, self.tab[0], x, y, w, h)
+        self.cairo.xlib_surface_set_size(self.tab[1], w, h)
+        self.draw()
+
+    def _fold(self, now):
+        """A tab on top of the picture gets out of the way until it is needed."""
+        inside = self.covered() is not None
+        fold = (inside and self.state == self.LIVE and not self.hovered and now - self.touched > self.FOLD)
+        if fold != self.folded:
+            self.folded = fold
+            self._shape()
 
     def update(self, state=None, looks=None, mode=None):
         state = state or self.state
@@ -316,6 +349,8 @@ class Frame:
             return
         if looks != self.looks:
             self.phase += 1
+        if state != self.state:
+            self.touched = time.monotonic()
         self.state, self.looks, self.mode = state, looks, mode
         self.draw()
 
@@ -333,10 +368,15 @@ class Frame:
         cairo, s = self.cairo, self.s
         w, h = self.tab_rect[2], self.tab_rect[3]
         cr = cairo.create(self.tab[1])
+        if self.folded:
+            self.buttons = []
+            tape(cairo, cr, 0, 0, self._folded_rect()[2], h, 8 * s, self.phase, light)
+            cairo.destroy(cr)
+            return
         cairo.set_source_rgba(cr, *INK, 1)
         cairo.paint(cr)
         cairo.font(cr, 13 * s, True)
-        words = self.WORDS[self.state]
+        words = (self.HEARING if self.sound else self.WORDS)[self.state]
         cairo.text(cr, 10 * s, 20 * s, words, light if self.state == self.LIVE else WHITE)
         at = 10 * s + cairo.text_width(cr, words) + 10 * s
         cairo.font(cr, 12 * s)
@@ -362,6 +402,9 @@ class Frame:
         """Returns "toggle" or "stop" when a button was pressed."""
         if event.type == X.EXPOSE:
             self.draw()
+        elif event.type in (X.ENTER, X.LEAVE) and event.any.window == self.tab[0]:
+            self.hovered, self.touched = event.type == X.ENTER, time.monotonic()
+            self._fold(self.touched)
         elif event.type == X.BUTTON_PRESS and event.any.window == self.tab[0] and event.input.detail == 1:
             for left, right, action in self.buttons:
                 if left <= event.input.x < right:
@@ -369,6 +412,7 @@ class Frame:
         return None
 
     def keep_on_top(self, now):
+        self._fold(now)
         if now - self.raised > 2:
             self.raised = now
             for _rect, win, _surface in self.strips:
