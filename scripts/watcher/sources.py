@@ -3,6 +3,7 @@ grab() and closed(). Add a platform by adding a source."""
 
 import os
 import secrets
+import sys
 import time
 
 from . import png, ui
@@ -12,10 +13,11 @@ class SourceError(Exception):
     """Something the user can act on."""
 
 
-class X11Source:
-    """Reads the box straight from an X11 desktop."""
+class ScreenSource:
+    """Reads the box straight from the desktop, on X11 and Windows."""
 
-    monitor = None
+    monitor = None      # set when the desktop shares just one monitor, and arranges our windows itself
+    area = None         # the part of the desktop the picker covers, if that is not all of it
 
     def __init__(self, display):
         self.dp = display
@@ -53,6 +55,7 @@ class PortalSource:
     once to share the monitor with this program, once to the box Claude sees.
     """
 
+    area = None
     BUS = "org.freedesktop.portal.Desktop"
     PATH = "/org/freedesktop/portal/desktop"
     CAST = "org.freedesktop.portal.ScreenCast"
@@ -218,8 +221,12 @@ class Cancelled(Exception):
 
 
 def is_wayland():
-    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+    return sys.platform.startswith("linux") and bool(
+        os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland")
 
 
 def open_source(display):
-    return PortalSource(display) if is_wayland() else X11Source(display)
+    if sys.platform == "darwin":
+        from .mac import MacSource
+        return MacSource(display)
+    return PortalSource(display) if is_wayland() else ScreenSource(display)

@@ -13,7 +13,6 @@ import re
 import select
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import textwrap
@@ -21,12 +20,12 @@ import time
 from collections import deque
 
 from . import SLUG, film, hearing, personas, png, runtime, settings, snap, sync, ui
+from .desk import Missing, system
 from .detect import Detector, describe
 from .film import Reel
 from .record import Record
 from .repeats import Memory
 from .sources import Cancelled, SourceError, open_source
-from .xlib import Cairo, Display, Missing
 
 TICK = 0.4
 QUICK_TICK = 0.12   # while something moves fast
@@ -144,11 +143,12 @@ class Watcher:
 
     def open(self):
         """Ask the user for a box. Raises Cancelled or SourceError."""
-        self.display = Display(on_lost=self._display_lost)
-        self.cairo = Cairo()
+        desktop = system()
+        self.display = desktop.Display(on_lost=self._display_lost)
+        self.cairo = desktop.Canvas()
         self.source = open_source(self.display)
         still, video = self._spot_video()
-        picker = ui.Picker(self.display, self.cairo, still, self.source.monitor, video)
+        picker = ui.Picker(self.display, self.cairo, still, self.source.monitor, video, self.source.area)
         picked = picker.run(cancelled=self.source.closed)
         if not picked:
             raise Cancelled()
@@ -165,13 +165,7 @@ class Watcher:
                     break
                 time.sleep(0.05)
         runtime.reset_frames()
-        path = runtime.socket_path()
-        if os.path.exists(path):
-            os.unlink(path)
-        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server.bind(path)
-        os.chmod(path, 0o600)
-        self.server.listen(8)
+        self.server = runtime.serve()
         self.frame = ui.Frame(self.display, self.cairo, self.box, self.mode, self.sound,
                               managed=self.source.monitor is not None)
         self._fit()
@@ -185,11 +179,16 @@ class Watcher:
             raw, width, height = self.source.still()
             stills.append(raw)
         try:
-            whole = any(rect == (0, 0, width, height) for _win, rect in self.display.windows()[:1])
+            screen = self.source.area or (0, 0) + self.display.size()
+            whole = any(rect == screen for _win, rect in self.display.windows()[:1])
             video = snap.find(stills, width, height, whole)
         except (IndexError, ValueError):
             video = None
-        return (stills[-1], width, height), video
+        shown = self.source.fine() if hasattr(self.source, "fine") else None
+        if not shown:
+            return (stills[-1], width, height), video
+        fx, fy = shown[1] / width, shown[2] / height       # a sharper copy of the same picture
+        return shown, video and tuple(round(v * f) for v, f in zip(video, (fx, fy, fx, fy)))
 
     def _fit(self):
         """Fresh change detection for a new size."""
@@ -307,8 +306,9 @@ class Watcher:
     # main loop
 
     def run(self):
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(sig, lambda *_: self.stop("stopped"))
+        for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), lambda *_: self.stop("stopped"))
         next_tick = 0.0
         while self.running:
             now = time.monotonic()
@@ -323,11 +323,14 @@ class Watcher:
                 if (self.rolling or self.mode == "video") and took < 0.08:
                     pace = QUICK_TICK if self.reel.quick and took < 0.05 else FILM_TICK
                 next_tick = now + pace
-            fds = [self.display.fd, self.server] + self.clients
+            fds = [f for f in (self.display.fd, self.server) if f is not None] + self.clients
             fds += [f for f in (self.listener, self.helper, self.ears and self.ears.stdout,
                                 self.setup and self.setup.stdout) if f]
             fds += [last[0].stdout for last in self.finishing]
-            ready, _, _ = select.select(fds, [], [], max(0.0, next_tick - time.monotonic()))
+            rest = max(0.0, next_tick - time.monotonic())
+            if self.display.fd is None:     # clicks don't wake us here, so go and see
+                rest = min(rest, 0.03)
+            ready, _, _ = select.select(fds, [], [], rest)
             for event in self.display.events():
                 self._act(self.frame.handle(event))
             for sock in ready:
@@ -338,9 +341,9 @@ class Watcher:
                 elif self.setup and sock is self.setup.stdout:
                     self._progress()
                 elif sock is self.server:
-                    client, _ = self.server.accept()
-                    client.settimeout(2)
-                    self.clients.append(client)
+                    client = runtime.accept(self.server)
+                    if client:
+                        self.clients.append(client)
                 elif sock is self.listener:
                     if not self._alive(sock):
                         self._lose_listener()
@@ -611,7 +614,10 @@ class Watcher:
         while len(self.kept) > KEEP_FRAMES:
             old = self.kept.pop(0)
             if os.path.exists(old):
-                os.unlink(old)
+                try:
+                    os.unlink(old)
+                except OSError:         # still being read
+                    pass
 
     def _look(self, now, raw):
         first = self.detector.last_sent is None
@@ -842,10 +848,7 @@ class Watcher:
     # hearing
 
     def _child(self, command):
-        process = subprocess.Popen([hearing.python() or sys.executable, os.path.abspath(sys.argv[0])] + command,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        os.set_blocking(process.stdout.fileno(), False)
-        return process
+        return runtime.child([hearing.python() or sys.executable, os.path.abspath(sys.argv[0])] + command)
 
     @staticmethod
     def _end(process):
@@ -1169,7 +1172,7 @@ class Watcher:
     # teardown
 
     def _display_lost(self):
-        """Xlib ends the process after this, so clean up right here."""
+        """The system ends the process after this, so clean up right here."""
         self._cleanup("the display went away")
         os._exit(1)
 

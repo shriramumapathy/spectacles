@@ -1,0 +1,28 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool openbox wmctrl ffmpeg x11-xserver-utils x11-utils libcairo2
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest discover -s tests -v
+      - if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          failed=0
+          for name in units memory sync usage desk; do python "tests/test_$name.py" -v || failed=1; done
+          exit $failed

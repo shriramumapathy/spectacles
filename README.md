@@ -8,7 +8,12 @@ Pick a video, a window or any part of your screen, and Claude watches it with yo
 
 ## Install
 
-You need Linux and Python 3.8 or newer. In Claude Code:
+You need Python 3.8 or newer, on Linux, macOS 12.3 or later, or Windows 10 or 11. **macOS and Windows are a preview**, see [where it works](#where-it-works). `python3 --version` has to answer in your terminal. If it doesn't:
+
+- **Windows**: install Python from the Microsoft Store.
+- **macOS**: run `xcode-select --install`, or install Python from [python.org](https://www.python.org/downloads/).
+
+Then, in Claude Code:
 
 ```
 /plugin marketplace add shriramumapathy/spectacles
@@ -40,14 +45,14 @@ Some ways to start:
 
 ## How a watch goes
 
-1. **Pick.** Click the video, which is outlined if one is playing, or drag a box around anything. On X11 you can also click a whole window. Ctrl+A takes the full screen, and Esc cancels.
+1. **Pick.** Click the video, which is outlined if one is playing, or drag a box around anything. You can also click a whole window, except on Wayland. Ctrl+A takes the full screen, and Esc cancels.
 2. **Watch.** A striped frame marks exactly what Claude can see. The stripes turn grey whenever it can't.
 3. **Talk.** Click **Ask** on the frame and type, or just write in the chat. Claude gets a fresh picture with your message.
 4. **Stop.** Press **Stop** on the frame, tell Claude, or run `/spectacles:off`. **Pause** is there too.
 
 Afterwards you can ask "give me a shot by shot rundown" or "what exactly did they say?". Claude looks it up in the record of that watch, which has every picture it got and every line it heard, with times.
 
-On X11, a box on a video or window moves with it. A box you dragged marks a place on the screen, and so does every box on Wayland.
+A box on a video or window moves with it. A box you dragged marks a place on the screen, and so does every box on Wayland.
 
 ## Who does the talking
 
@@ -66,7 +71,7 @@ Remarks on a video show beside the box. For anything else they also come to the 
 
 ## Sound
 
-Sound is off until you ask for it. The first time, Claude asks before it downloads a speech engine (565 MB, 730 MB on disk). Speech then becomes text on your own computer. It hears what the computer plays, never the microphone.
+Sound is off until you ask for it. The first time, Claude asks before it downloads a speech engine (about 490 to 565 MB, depending on your system, and up to 730 MB on disk). Speech then becomes text on your own computer. It hears what the computer plays, never the microphone.
 
 **English is in beta.** It follows most lines, and mishears some, above all under loud music. The same model knows 24 more languages, which have been tested less: Bulgarian, Croatian, Czech, Danish, Dutch, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian. For any other language, Claude still has the picture and the captions.
 
@@ -88,9 +93,13 @@ Sound is off until you ask for it. The first time, Claude asks before it downloa
 | Wayland on GNOME and KDE | Should work, not yet tested on a real one. Needs XWayland, PyGObject and the GStreamer PipeWire plugin. Claude tells you what is missing |
 | Claude desktop app for Linux (beta), local session | Should work, not yet tested |
 | Cloud sessions on claude.ai/code | No. Claude runs on a remote machine that can't see your screen |
-| macOS and Windows | Not yet |
+| Windows 10 and 11 | Preview. Tested with Windows Python under Wine, not yet on a real Windows computer |
+| macOS 12.3 and later | Preview. Not yet run on a real Mac. Sound needs macOS 13 |
+| WSL, or over SSH | No. Run Claude Code on the computer whose screen you are looking at |
 
-Sound needs PulseAudio, or PipeWire with its PulseAudio service, which most Linux desktops have.
+On Linux, sound needs PulseAudio, or PipeWire with its PulseAudio service, which most desktops have.
+
+On a Mac, macOS asks once for permission to record the screen. Allow the app you run Claude Code in, under System Settings, Privacy & Security, Screen & System Audio Recording, then quit that app and open it again. Sound uses the same permission.
 
 ## Settings
 
@@ -140,10 +149,11 @@ To spend less:
 
 - **Asked for permission over and over**: check that the plugin's hook is on, under `/hooks`.
 - **"No desktop was found"**: start Claude Code from a terminal on your desktop, not over SSH. If you use Claude Code's sandbox, it may be blocking access to your display.
+- **Windows says Python was not found**: install Python from the Microsoft Store, then restart Claude Code.
 - **Claude can't hear**: check that sound is playing on this computer, not on a TV or phone you are casting to.
 - **Claude misses small text**: draw a smaller box.
 - **The wrong thing is outlined as the video**: drag a box instead.
-- **You want the disk space back**: ask Claude to remove hearing, or delete `~/.local/share/spectacles`.
+- **You want the disk space back**: ask Claude to remove hearing, or delete `.local/share/spectacles` in your home folder.
 
 ## Update or remove
 
@@ -167,7 +177,7 @@ To remove it, in Claude Code:
 python3 -m unittest discover -s tests
 ```
 
-Tests that need a display use Xvfb and xdotool, and some also openbox, wmctrl, ffplay and PulseAudio. They are skipped without them. [Adding a platform](docs/platforms.md) explains what macOS or Windows would need. Bugs and ideas are welcome in the [issues](https://github.com/shriramumapathy/spectacles/issues).
+Tests that need a display use Xvfb and xdotool, and some also openbox, wmctrl, ffplay and PulseAudio. They are skipped without them. `tests/test_desk.py` also covers macOS and Windows. [How each system is supported](docs/platforms.md) explains the parts. Bugs and ideas are welcome in the [issues](https://github.com/shriramumapathy/spectacles/issues).
 
 Made by [shriramumapathy](https://github.com/shriramumapathy). MIT license.
 

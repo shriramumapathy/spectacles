@@ -130,8 +130,10 @@ class Permission(unittest.TestCase):
         live = runtime.frames()
         self.assertTrue(self.read(live + "/0001.png"))
         self.assertTrue(self.read(live + "/0001-close.png"))
-        os.symlink("/etc/passwd", live + "/0002.png")
-        for path in (live + "/0002.png", live + "/../control", live + "/../live/0001.png",
+        if os.name == "posix":          # on Windows, links need an administrator
+            os.symlink("/etc/passwd", live + "/0002.png")
+            self.assertIsNone(self.read(live + "/0002.png"))
+        for path in (live + "/../control", live + "/../live/0001.png",
                      "/home/me/live/0001.png", live + "/notes.png", "", live):
             self.assertIsNone(self.read(path), path)
 
@@ -165,7 +167,8 @@ class Explanations(unittest.TestCase):
         self.assertIn("cloud session", self.check({"CLAUDE_CODE_REMOTE": "true", "DISPLAY": ":0"}))
         self.assertIn("SSH", self.check({"SSH_CONNECTION": "x"}))
         self.assertIn("XWayland", self.check({"WAYLAND_DISPLAY": "wayland-0"}))
-        self.assertIn("macOS", self.check({}, "darwin"))
+        self.assertIn("Windows", self.check({"WSL_DISTRO_NAME": "Ubuntu"}))
+        self.assertIn("macOS", self.check({}, "freebsd14"))
         self.assertIsNone(self.check({"DISPLAY": ":0"}))
 
     def test_intervals(self):

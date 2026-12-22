@@ -1,17 +1,15 @@
 """The small part of Xlib and cairo this plugin needs, through ctypes."""
 
 import ctypes as C
-import re
 import ctypes.util
+import select
+import time
 
 from . import NAME
+from .desk import MASK_MOTION, MASK_PRESS, MASK_RELEASE, Missing, clean_title
 
 ulong, long_, uint, int_ = C.c_ulong, C.c_long, C.c_uint, C.c_int
 P = C.c_void_p
-
-
-class Missing(Exception):
-    """A system library is not installed."""
 
 
 def _load(name, soname, package):
@@ -90,13 +88,7 @@ class TextExtents(C.Structure):
                 ("x_bearing", "y_bearing", "width", "height", "x_advance", "y_advance")]
 
 
-KEY_PRESS, BUTTON_PRESS, BUTTON_RELEASE, MOTION, ENTER, LEAVE, EXPOSE, CONFIGURE = 2, 4, 5, 6, 7, 8, 12, 22
-MASK_KEY, MASK_PRESS, MASK_RELEASE, MASK_MOTION = 1, 4, 8, 64
-MASK_ENTER, MASK_LEAVE, MASK_EXPOSE, MASK_STRUCTURE = 16, 32, 1 << 15, 1 << 17
 CW_BACK_PIXEL, CW_OVERRIDE, CW_EVENTS, CW_CURSOR = 2, 1 << 9, 1 << 11, 1 << 14
-CURSOR_CROSSHAIR, CURSOR_HAND = 34, 60
-KEY_ESCAPE, KEY_A, STATE_CONTROL = 0xFF1B, 0x61, 4
-KEY_RETURN, KEY_KEYPAD_ENTER, KEY_BACKSPACE = 0xFF0D, 0xFF8D, 0xFF08
 ZPIXMAP, ALL_PLANES, VIEWABLE = 2, 0xFFFFFFFFFFFFFFFF, 2
 
 _ERROR_HANDLER = C.CFUNCTYPE(int_, P, C.POINTER(ErrorEvent))
@@ -111,6 +103,8 @@ def _bind(lib, table):
 
 class Display:
     """A connection to the X server (or to XWayland)."""
+
+    unseen = False          # our own windows show up in what we capture
 
     def __init__(self, on_lost=None):
         self.x = x = _load("X11", "libX11.so.6", "libx11-6")
@@ -224,8 +218,7 @@ class Display:
             return ""
         raw = C.string_at(data, count.value) if fmt.value == 8 else b""
         self.x.XFree(data)
-        text = " ".join("".join(c if c.isprintable() else " " for c in raw.decode("utf-8", "ignore")).split())
-        return re.sub(r"^(?:\(\d+\+?\)|[^\w(\[\"'\u201c])+\s*", "", text)[:200]
+        return clean_title(raw.decode("utf-8", "ignore"))
 
     def windows(self):
         """Application windows the user can see now, topmost first, as (id, rect)."""
@@ -244,8 +237,12 @@ class Display:
                 out.append((win, rect))
         return out
 
-    def scale(self):
-        """UI scale from the desktop's font DPI."""
+    def scale(self, monitor):
+        """UI scale from the desktop's font DPI, or a guess from the monitor height when none is set."""
+        scale = self._font_scale()
+        return scale if scale > 1 else max(1.0, round(monitor[3] / 1200 * 2) / 2)
+
+    def _font_scale(self):
         text = self.x.XResourceManagerString(self.d) or b""
         for line in text.decode("latin-1").splitlines():
             if line.lower().startswith("xft.dpi:"):
@@ -264,6 +261,47 @@ class Display:
                                    mask, C.byref(attrs))
         self.x.XStoreName(self.d, win, NAME.encode())
         return win
+
+    def map(self, win):
+        self.x.XMapRaised(self.d, win)
+
+    def unmap(self, win):
+        self.x.XUnmapWindow(self.d, win)
+
+    def lift(self, win):
+        self.x.XRaiseWindow(self.d, win)
+
+    def move(self, win, rect):
+        self.x.XMoveResizeWindow(self.d, win, *rect)
+
+    def destroy(self, win):
+        self.x.XDestroyWindow(self.d, win)
+
+    def flush(self):
+        self.x.XFlush(self.d)
+
+    def sync(self):
+        self.x.XSync(self.d, 0)
+
+    def wait(self, seconds):
+        """Until something happens, or that long."""
+        select.select([self.fd], [], [], seconds)
+
+    def focus(self, win):
+        self.x.XSetInputFocus(self.d, win, 1, 0)
+
+    def grab_input(self, win):
+        """All clicks and keys go to this window."""
+        for _ in range(40):
+            mouse = self.x.XGrabPointer(self.d, win, 0, MASK_PRESS | MASK_RELEASE | MASK_MOTION, 1, 1, 0, 0, 0)
+            keys = self.x.XGrabKeyboard(self.d, win, 0, 1, 1, 0)
+            if mouse == 0 and keys == 0:
+                return
+            time.sleep(0.05)
+
+    def release_input(self):
+        self.x.XUngrabPointer(self.d, 0)
+        self.x.XUngrabKeyboard(self.d, 0)
 
     def make_fullscreen(self, win):
         self._state(win, "_NET_WM_STATE_FULLSCREEN")
@@ -339,6 +377,9 @@ class Display:
             self.x.XSetICFocus(context)
         return context
 
+    def end_typing(self, context):
+        self.x.XDestroyIC(context)
+
     def typed(self, context, event):
         """The text of a key press."""
         if not context:
@@ -353,7 +394,7 @@ class Display:
         return self.x.XLookupKeysym(C.byref(event.input), 0)
 
 
-class Cairo:
+class Canvas:
     """Thin wrapper: cairo.fn(cr, ...) calls cairo_fn with the right types."""
 
     def __init__(self):
@@ -381,6 +422,16 @@ class Cairo:
 
     def __getattr__(self, name):
         return getattr(self.lib, "cairo_" + name)
+
+    def window_surface(self, display, win, width, height):
+        return self.xlib_surface_create(display.d, win, display.visual, width, height)
+
+    def window_resize(self, surface, width, height):
+        self.xlib_surface_set_size(surface, width, height)
+
+    def similar(self, surface, width, height):
+        """Somewhere to draw before it is shown."""
+        return self.surface_create_similar(surface, 0x1000, width, height)
 
     def image(self, pixels, width, height):
         """A surface over BGRX pixels. A bytearray can be drawn on; bytes are only read.

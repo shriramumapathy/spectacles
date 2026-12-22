@@ -16,7 +16,7 @@ import time
 
 from . import NAME, hearing, settings
 from .speech import HURRY, Speech
-from .xlib import Missing, _load
+from .desk import Missing
 
 RATE = 16000
 CHUNK = RATE // 10
@@ -53,6 +53,7 @@ class PulseSource:
     """What the speakers are playing, through PulseAudio or PipeWire. Never the microphone."""
 
     def __init__(self):
+        from .xlib import _load
         self.lib = lib = _load("pulse-simple", "libpulse-simple.so.0", "libpulse0")
         P = C.c_void_p
         lib.pa_simple_new.restype = P
@@ -87,6 +88,17 @@ class PulseSource:
         if self.stream:
             self.lib.pa_simple_free(self.stream)
             self.stream = None
+
+
+def computer_sound():
+    """What the speakers are playing, on this system."""
+    if sys.platform == "win32":
+        from .win_sound import LoopbackSource
+        return LoopbackSource(RATE, CHUNK)
+    if sys.platform == "darwin":
+        from .mac_sound import MacSound
+        return MacSound(RATE, CHUNK)
+    return PulseSource()
 
 
 class Listener:
@@ -218,7 +230,7 @@ class Tap:
         if self.shut:
             return
         try:
-            source = PulseSource()
+            source = computer_sound()
         except (hearing.HearingError, Missing) as error:
             self.chunks.put((None, str(error)))
             return

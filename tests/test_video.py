@@ -20,7 +20,8 @@ sys.path[:0] = [os.path.join(ROOT, "scripts"), os.path.join(ROOT, "tests")]
 
 import test_x11  # noqa: E402
 from watcher import cli, daemon, film, hearing  # noqa: E402
-from watcher.xlib import Cairo, Missing  # noqa: E402
+from watcher.desk import Missing
+from watcher.xlib import Canvas as Cairo  # noqa: E402
 
 try:
     CAIRO = Cairo()

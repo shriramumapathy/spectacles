@@ -37,7 +37,7 @@ In the commands below, `WATCH` stands for `python3 "${CLAUDE_PLUGIN_ROOT}/script
 
 ## 2. Let the user choose the box
 
-Tell the user in one short line to click the video or window you may see, or drag a box around it. On Wayland, their desktop shows its own share prompt first. Then run `WATCH start --mode ...` with a timeout of 400000 ms. It waits while they choose.
+Tell the user in one short line to click the video or window you may see, or drag a box around it. On Wayland, their desktop shows its own share prompt first. On a Mac, macOS asks once for permission to record the screen, and the app they run Claude Code in has to be restarted after that. Then run `WATCH start --mode ...` with a timeout of 400000 ms. It waits while they choose.
 
 - `READY`: go on. It also says how sound stands. See "Sound setup".
 - `CANCELLED`: they changed their mind. Acknowledge it and stop.
