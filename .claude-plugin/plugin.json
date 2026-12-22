@@ -1,8 +1,17 @@
 {
   "name": "spectacles",
   "displayName": "Spectacles for Claude",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Draw a box on your screen and Claude watches it live, commenting in the chat on whatever you asked for, until you stop it. It can also watch a video with you and listen along. Linux.",
+  "author": {
+    "name": "shriramumapathy",
+    "url": "https://github.com/shriramumapathy"
+  },
+  "homepage": "https://github.com/shriramumapathy/spectacles",
+  "repository": "https://github.com/shriramumapathy/spectacles",
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://github.com/shriramumapathy/spectacles#readme",
+  "supportUrl": "https://github.com/shriramumapathy/spectacles/issues",
   "license": "MIT",
   "keywords": [
     "screen",

@@ -1,12 +1,15 @@
 {
   "name": "spectacles",
-  "owner": { "name": "Spectacles for Claude" },
-  "description": "Let Claude watch one box of your screen.",
+  "owner": {
+    "name": "shriramumapathy",
+    "url": "https://github.com/shriramumapathy"
+  },
+  "description": "Let Claude watch one box of your screen, or a video with you.",
   "plugins": [
     {
       "name": "spectacles",
       "source": "./",
-      "description": "Draw a box on your screen and Claude watches it live, commenting in the chat until you stop it."
+      "description": "Draw a box on your screen and Claude watches it live, commenting in the chat on whatever you asked for, until you stop it. It can also watch a video with you and listen along. Linux."
     }
   ]
 }
