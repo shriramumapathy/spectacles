@@ -26,6 +26,15 @@ READY = PORTAL and all(map(shutil.which, ("sway", "Xwayland", "pipewire", "pw-du
                                           "dbus-run-session")))
 
 
+def pipewire():
+    """The version, or (). share_yes.py can't send pictures through the 0.3.48 of Ubuntu 22.04."""
+    if not READY:
+        return ()
+    said = subprocess.run(["pipewire", "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+    found = re.search(r"libpipewire (\d+)\.(\d+)\.(\d+)", said)
+    return tuple(map(int, found.groups())) if found else ()
+
+
 class Mouse:
     """An invisible screen has no pointer, so ask for a virtual one, in Wayland's own words."""
 
@@ -74,6 +83,7 @@ class Mouse:
 
 
 @unittest.skipUnless(READY and cli.python_for_portal(), "needs Sway and its screen sharing")
+@unittest.skipIf((0,) < pipewire() < (0, 3, 65), "this PipeWire is too old for the test\'s own picture")
 class Wayland(unittest.TestCase):
     def setUp(self):
         self.home = home = tempfile.mkdtemp()

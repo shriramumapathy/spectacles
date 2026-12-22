@@ -23,6 +23,12 @@ def _load(name, soname, part):
     raise Missing(f"{soname} is missing. {advice(part)}")
 
 
+def on_screen(monitors, width, height):
+    """Only what the screen really has. Xvfb 26 reports a monitor taller than its screen."""
+    out = [(x, y, min(w, width - x), min(h, height - y)) for x, y, w, h in monitors]
+    return [m for m in out if m[2] > 0 and m[3] > 0] or [(0, 0, width, height)]
+
+
 class SetWindowAttributes(C.Structure):
     _fields_ = [
         ("background_pixmap", ulong), ("background_pixel", ulong), ("border_pixmap", ulong),
@@ -199,7 +205,7 @@ class Display:
         out = [(m.x, m.y, m.width, m.height) for m in found[:n.value]] if found else []
         if found:
             self.rr.XRRFreeMonitors(found)
-        return out or [(0, 0) + self.size()]
+        return on_screen(out, *self.size())
 
     def atom(self, name):
         return self.x.XInternAtom(self.d, name.encode(), 0)

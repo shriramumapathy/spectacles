@@ -89,15 +89,15 @@ Sound is off until you ask for it. The first time, Claude asks before it downloa
 
 | | |
 | - | - |
-| Claude Code in a terminal, on Linux with X11 | Yes |
-| Wayland on GNOME and KDE | Should work, not yet tested on a real one. Needs XWayland, PyGObject and the GStreamer PipeWire plugin. Claude tells you what is missing |
+| Claude Code in a terminal, on Linux with X11 | Yes. Tested on Ubuntu, Debian, Fedora, Rocky Linux, Arch, openSUSE and Alpine |
+| Linux with Wayland | Tested on Sway, with the desktop's share prompt simulated. GNOME and KDE should work, but nobody has tried yet. Needs XWayland, PyGObject and the GStreamer PipeWire plugin. Claude tells you what is missing |
 | Claude desktop app for Linux (beta), local session | Should work, not yet tested |
 | Cloud sessions on claude.ai/code | No. Claude runs on a remote machine that can't see your screen |
-| Windows 10 and 11 | Preview. Tested with Windows Python under Wine, not yet on a real Windows computer |
-| macOS 12.3 and later | Preview. Not yet run on a real Mac. Sound needs macOS 13 |
+| Windows 10 and 11 | Preview. Passes its tests on Windows itself. Sound has only been tested under Wine |
+| macOS 12.3 and later | Preview. Passes its tests on macOS 26 with Apple silicon. Sound needs macOS 13 |
 | WSL, or over SSH | No. Run Claude Code on the computer whose screen you are looking at |
 
-On Linux, sound needs PulseAudio, or PipeWire with its PulseAudio service, which most desktops have.
+On Linux, sound needs PulseAudio, or PipeWire with its PulseAudio service, which most desktops have. There is no sound on Alpine and other systems without glibc, because the speech engine needs it. If a library is missing, Claude gives you the install command for your distribution.
 
 On a Mac, macOS asks once for permission to record the screen. Allow the app you run Claude Code in, under System Settings, Privacy & Security, Screen & System Audio Recording, then quit that app and open it again. Sound uses the same permission.
 

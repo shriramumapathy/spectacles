@@ -44,12 +44,7 @@ def connect():
     for i, owner, way in ports:
         if out and owner in wants and way == "in" and i not in joined:
             joined.add(i)
-            done = subprocess.run(["pw-link", str(out[0]), str(i)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            print("linked", out[0], i, done.returncode, done.stdout.decode(), flush=True)
-    note = str((NODE, ports, wants, [(i, p.get("node.name"), p.get("media.class")) for i, kind, p in now if kind == "Node"]))
-    if note != getattr(connect, "note", ""):
-        connect.note = note
-        print("share_yes:", note, flush=True)
+            subprocess.run(["pw-link", str(out[0]), str(i)])
     return True
 
 

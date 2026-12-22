@@ -13,9 +13,25 @@ Everything is Python's standard library plus `ctypes` calls into what the system
 
 ## What has been tested
 
-- **Linux with X11**: the whole suite, and real use.
-- **Windows**: unit tests and a full watch, with Windows Python under Wine. Wine can't show whether our own windows stay out of captures, or whether loopback sound works.
-- **macOS**: the calls were checked against Apple's published signatures. The code has not run on a Mac.
+All of this runs on every change, on GitHub's machines.
+
+| System | X11 | Wayland, on Sway | Speech engine |
+| - | - | - | - |
+| Ubuntu, latest on GitHub | Yes | Not run | Not run |
+| Ubuntu 22.04 | Yes | No, its PipeWire is too old for the test | Loads |
+| Debian 12 and 13 | Yes | Yes | Loads |
+| Fedora | Yes | Yes | Loads |
+| Rocky Linux 9 | Yes | No, it has no Sway | Loads |
+| Arch | Yes | Yes | Loads |
+| openSUSE Tumbleweed | Yes | Yes | Loads |
+| Alpine | Yes | Yes | None, it needs glibc |
+
+- **Wayland**: the compositor, the portal and PipeWire are real. The desktop's question what to share is answered by `tests/share_yes.py`, which shares a test picture. GNOME and KDE have not been tried.
+- **Windows**: a full watch with real mouse and keyboard input, on Windows Server 2025. GitHub's machines have no sound device, so loopback sound has only been tested under Wine.
+- **macOS**: a full watch with real mouse and keyboard input, and sound capture, on macOS 26 with Apple silicon. Older versions and Intel have not been tried.
+- **NixOS** needs its libraries on `LD_LIBRARY_PATH`, and has not been tried.
+
+`tests/distro.sh` installs what each distribution needs, with the package names from `packages.py` that users are shown.
 
 ## Adding a system
 

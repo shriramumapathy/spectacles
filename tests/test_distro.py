@@ -35,6 +35,16 @@ class Names(unittest.TestCase):
         self.assertIn("Fedora: cairo", self.check("ID=void\n", None))
 
 
+class Monitors(unittest.TestCase):
+    def test_never_larger_than_the_screen(self):
+        from watcher.xlib import on_screen
+        self.assertEqual(on_screen([(0, 0, 1280, 1024)], 1280, 800), [(0, 0, 1280, 800)])
+        two = [(0, 0, 1920, 1080), (1920, 0, 1280, 800)]
+        self.assertEqual(on_screen(two, 3200, 1080), two)
+        self.assertEqual(on_screen([(1280, 0, 800, 600)], 1280, 800), [(0, 0, 1280, 800)])
+        self.assertEqual(on_screen([], 1280, 800), [(0, 0, 1280, 800)])
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
 class Libraries(unittest.TestCase):
     def test_all_load(self):
