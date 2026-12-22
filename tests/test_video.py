@@ -157,15 +157,15 @@ class VideoDesktop(test_x11.Harness):
         seen = {rows[h // 4][x * 3:x * 3 + 3] for x in range(w)} | {rows[h * 3 // 4][x * 3:x * 3 + 3] for x in range(w)}
         self.assertTrue({b"\xff\0\0", b"\0\xff\0", b"\0\0\xff"} <= seen, seen)
         # The tab has folded, and the pointer brings it back.
-        tab = subprocess.run(["xdotool", "search", "--name", "Spectacles"], env=self.env, text=True,
-                             capture_output=True).stdout.split()[-1]
+        ours = subprocess.run(["xdotool", "search", "--name", "Spectacles"], env=self.env, text=True,
+                              capture_output=True).stdout.split()
 
-        def width():
-            return int(re.search(r"Geometry: (\d+)x", subprocess.run(
-                ["xdotool", "getwindowgeometry", tab], env=self.env, text=True, capture_output=True).stdout).group(1))
-        self.assertTrue(self.wait(lambda: width() == 38))
+        def widths():
+            return {int(w) for win in ours for w in re.findall(r"Geometry: (\d+)x", subprocess.run(
+                ["xdotool", "getwindowgeometry", win], env=self.env, text=True, capture_output=True).stdout)}
+        self.assertTrue(self.wait(lambda: 38 in widths()), widths())
         self.xdo("mousemove", 1270, 10)
-        self.assertTrue(self.wait(lambda: width() == 444))
+        self.assertTrue(self.wait(lambda: 444 in widths()), widths())
         self.xdo("mousemove", 1280 - 30, 15, "click", 1)
         self.assertTrue(self.wait(lambda: "ended: stopped by the user" in text()))
 

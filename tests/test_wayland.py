@@ -22,17 +22,36 @@ sys.dont_write_bytecode = True
 from watcher import cli  # noqa: E402
 
 PORTAL = next((p for p in ("/usr/libexec/xdg-desktop-portal", "/usr/lib/xdg-desktop-portal") if os.path.isfile(p)), "")
-READY = PORTAL and all(map(shutil.which, ("sway", "swaymsg", "Xwayland", "pipewire", "pw-dump", "pw-link",
+READY = PORTAL and all(map(shutil.which, ("sway", "Xwayland", "pipewire", "pw-dump", "pw-link",
                                           "dbus-run-session")))
 
 
-def plug_in_a_mouse(path):
-    """An invisible screen has no pointer. Ask for a virtual one, in Wayland's own words, and keep the line open."""
-    line = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    line.settimeout(5)
-    line.connect(path)
+class Mouse:
+    """An invisible screen has no pointer, so ask for a virtual one, in Wayland's own words."""
 
-    def say(thing, request, *words):
+    def __init__(self, path):
+        self.line = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.line.settimeout(5)
+        self.line.connect(path)
+        self.say(1, 1, 2)           # what is there?
+        self.say(1, 0, 3)           # and tell me when that was all
+        heard, offers, kind = b"", {}, "zwlr_virtual_pointer_manager_v1"
+        while 4 not in offers:
+            heard += self.line.recv(65536)
+            while len(heard) >= 8:
+                thing, rest = struct.unpack("=II", heard[:8])
+                if len(heard) < rest >> 16:
+                    break
+                body, heard = heard[8:rest >> 16], heard[rest >> 16:]
+                if thing == 2:
+                    name, size = struct.unpack("=II", body[:8])
+                    offers[body[8:7 + size].decode()] = name
+                elif thing == 3 and 4 not in offers:
+                    self.say(2, 0, offers[kind], kind, 1, 4)
+                    self.say(4, 0, 0, 5)
+                    offers[4] = True
+
+    def say(self, thing, request, *words):
         body = b""
         for word in words:
             if isinstance(word, int):
@@ -40,25 +59,18 @@ def plug_in_a_mouse(path):
             else:
                 text = word.encode() + b"\0"
                 body += struct.pack("=I", len(text)) + text + b"\0" * (-len(text) % 4)
-        line.sendall(struct.pack("=II", thing, (len(body) + 8) << 16 | request) + body)
-    say(1, 1, 2)            # what is there?
-    say(1, 0, 3)            # and tell me when that was all
-    heard, offers = b"", {}
-    while True:
-        heard += line.recv(65536)
-        while len(heard) >= 8:
-            thing, rest = struct.unpack("=II", heard[:8])
-            if len(heard) < rest >> 16:
-                break
-            body, heard = heard[8:rest >> 16], heard[rest >> 16:]
-            if thing == 2:
-                name, size = struct.unpack("=II", body[:8])
-                offers[body[8:7 + size].decode()] = name
-            elif thing == 3:
-                kind = "zwlr_virtual_pointer_manager_v1"
-                say(2, 0, offers[kind], kind, 1, 4)
-                say(4, 0, 0, 5)
-                return line
+        self.line.sendall(struct.pack("=II", thing, (len(body) + 8) << 16 | request) + body)
+
+    def done(self, request, *words):
+        self.say(5, request, int(time.monotonic() * 1000) & 0xFFFFFFFF, *words)
+        self.say(5, 4)
+        time.sleep(0.15)
+
+    def move(self, x, y):
+        self.done(1, x, y, 1280, 800)
+
+    def button(self, down):
+        self.done(2, 0x110, int(down))
 
 
 @unittest.skipUnless(READY and cli.python_for_portal(), "needs Sway and its screen sharing")
@@ -98,7 +110,8 @@ class Wayland(unittest.TestCase):
         self.assertTrue(os.path.exists(home + "/env"), self.said())
         with open(home + "/env") as file:
             self.env = dict(env, **dict(line.rstrip("\n").split("=", 1) for line in file if "=" in line))
-        self.addCleanup(plug_in_a_mouse(os.path.join(home, self.env["WAYLAND_DISPLAY"])).close)
+        self.mouse = Mouse(os.path.join(home, self.env["WAYLAND_DISPLAY"]))
+        self.addCleanup(self.mouse.line.close)
         time.sleep(5)
 
     def end(self):
@@ -117,10 +130,6 @@ class Wayland(unittest.TestCase):
         with open(self.home + "/log", errors="replace") as file:
             return file.read()[-3000:]
 
-    def sway(self, *words):
-        subprocess.run(["swaymsg", *words], env=self.env, check=True, stdout=subprocess.DEVNULL)
-        time.sleep(0.15)
-
     def run_watch(self, *words):
         return subprocess.run([sys.executable, WATCH, *words], env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=40).stdout.decode()
@@ -131,11 +140,12 @@ class Wayland(unittest.TestCase):
         self.addCleanup(start.stdout.close)
         time.sleep(6)
         if start.poll() is None:
-            self.sway("seat - cursor set 200 200")
-            self.sway("seat - cursor press BTN_LEFT")
+            self.mouse.move(190, 190)
+            self.mouse.move(200, 200)
+            self.mouse.button(True)
             for x, y in ((260, 260), (500, 400), (700, 600)):
-                self.sway(f"seat - cursor set {x} {y}")
-            self.sway("seat - cursor release BTN_LEFT")
+                self.mouse.move(x, y)
+            self.mouse.button(False)
         try:
             said = start.communicate(timeout=25)[0].decode()
         except subprocess.TimeoutExpired:
