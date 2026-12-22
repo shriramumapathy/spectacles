@@ -36,6 +36,11 @@ def told(tool, text):
     return said(f"<task-notification><tool-use-id>{tool}</tool-use-id>{text}</task-notification>")
 
 
+def event(task, text):
+    """How a line from a running monitor arrives: with the id of the task, not of the call that started it."""
+    return said(f"<task-notification><task-id>{task}</task-id><event>{text}</event></task-notification>")
+
+
 class Usage(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -52,10 +57,12 @@ class Usage(unittest.TestCase):
             {"type": "user", "message": {"content": [{"type": "tool_result", "content": "READY"}]}},
             call(3, big, [("mon", "Monitor", {"command": WATCH + " events"}),
                           ("ag", "Agent", {"subagent_type": "spectacles:watcher"})]),
-            told("mon", "[spectacles] remark (10:00): hi"), call(4, big),
+            {"type": "user", "toolUseResult": {"taskId": "bg1"},
+             "message": {"content": [{"type": "tool_result", "tool_use_id": "mon", "content": "started"}]}},
+            event("bg1", "[spectacles] remark (10:00): hi"), call(4, big),
             said("what is he saying?"), call(5, big),
             said("now fix that file"), call(6, big, [("e", "Edit", {})]),
-            told("other", "[spectacles] remark"), call(7, big),
+            event("bg2", "[spectacles] remark"), call(7, big),
             told("mon", "[spectacles] ended: stopped"), call(8, big),
             said("thanks"), call(9, big),
             said("who said that?"), call(10, big, [("r", "Bash", {"command": WATCH + " record"})])])

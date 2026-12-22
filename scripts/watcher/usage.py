@@ -121,6 +121,19 @@ def _turns(path):
     return [(said, list(calls.values())) for said, calls in turns]
 
 
+def _task_ids(path):
+    """{id of a tool call: id of the background task it started}. Remarks arrive under the second one only."""
+    out = {}
+    for entry in _lines(path):
+        result = entry.get("toolUseResult")
+        number = isinstance(result, dict) and (result.get("taskId") or result.get("agentId"))
+        content = (entry.get("message") or {}).get("content") if number else None
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                out[block.get("tool_use_id")] = number
+    return out
+
+
 def _task(said, calls, ids, watching):
     """The task a turn of the main conversation was for, or None if it had nothing to do with watching."""
     tools = [(name, given) for call in calls for name, given, _id in call["tools"]]
@@ -179,7 +192,8 @@ def _count(watch, task, call):
 
 def measure(path):
     """Every watch in a session: [{start, end, rows: {"task|model": counts}}]."""
-    watches, ids, watching, helpers = [], set(), False, _helpers(path)
+    watches, ids, watching = [], set(), False
+    helpers, tasks = _helpers(path), _task_ids(path)
     for said, calls in _turns(path):
         if "[spectacles] ended" in said:
             watching = False
@@ -195,7 +209,7 @@ def measure(path):
             _count(watches[-1], task, call)
             for name, given, number in call["tools"]:
                 if _ours(name, given) and name != "Read":
-                    ids.add(number)
+                    ids.update((number, tasks.get(number)))
                 for one in helpers.pop(number, []):
                     does = next((given for name, given, _id in one["tools"] if name.endswith("__next")), None)
                     _count(watches[-1], NOTES if does is None else REMARKS if (does.get("remark") or "").strip()
