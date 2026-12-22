@@ -1,5 +1,8 @@
 name: Tests
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -8,12 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.9", "3.13"]
+        python: ["3.10", "3.13"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - if: runner.os == 'Linux'
@@ -24,5 +27,5 @@ jobs:
         shell: bash
         run: |
           failed=0
-          for name in units memory sync usage desk; do python "tests/test_$name.py" -v || failed=1; done
+          for name in units memory sync usage desk real; do python "tests/test_$name.py" -v || failed=1; done
           exit $failed

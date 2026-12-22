@@ -609,7 +609,9 @@ class Canvas:
             return
         all_of_it = RectF()
         self.g.GdipGetVisibleClipBounds(cr.graphics, C.byref(all_of_it))
-        self.g.GdipFillRectangle(cr.graphics, cr.brush, all_of_it.x, all_of_it.y, all_of_it.w, all_of_it.h)
+        # These bounds can lie half a pixel inside. The clip keeps the extra pixel off everything else.
+        self.g.GdipFillRectangle(cr.graphics, cr.brush, all_of_it.x - 1, all_of_it.y - 1, all_of_it.w + 2,
+                                 all_of_it.h + 2)
 
     # text
 

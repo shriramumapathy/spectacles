@@ -24,7 +24,7 @@ Everything is Python's standard library plus `ctypes` calls into what the system
 3. **A sound source** with `open()`, `read()` and `close()`: what the speakers play, as 16 kHz mono, never the microphone.
 4. The speech engine's files for that system, in `ENGINE` in `hearing.py`.
 
-`tests/test_desk.py` checks the first part on the system it runs on.
+`tests/test_desk.py` checks the first part on the system it runs on. `tests/test_real.py` does a whole watch on Windows and macOS with real mouse and keyboard input.
 
 ## Rules every system keeps
 
