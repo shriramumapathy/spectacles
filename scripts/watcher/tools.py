@@ -20,9 +20,13 @@ NEXT = {
                     "until there is something new in the user's box and returns it."),
     "inputSchema": {
         "type": "object",
-        "properties": {"remark": {
-            "type": "string",
-            "description": "What to tell the user now, in one or two sentences. Leave it out to say nothing."}},
+        "properties": {
+            "remark": {"type": "string",
+                       "description": "What to tell the user now, in one or two sentences. Leave it out to say nothing."},
+            "important": {"type": "boolean",
+                          "description": "True only if the user asked to be told about exactly this, or must know at "
+                                         "once. It then reaches the chat too."},
+            "first": {"type": "boolean", "description": "True in your very first call only."}},
     },
     "annotations": {"readOnlyHint": True, "openWorldHint": False},
     "_meta": {"anthropic/maxResultSizeChars": 20000},
@@ -39,7 +43,7 @@ def _send(message):
         sys.stdout.flush()
 
 
-def _wait(number, remark):
+def _wait(number, given):
     """Ask the watcher for the next thing. Returns tool result content."""
     sock = runtime.connect()
     if not sock:
@@ -48,7 +52,7 @@ def _wait(number, remark):
     data = b""
     try:
         sock.settimeout(None)
-        sock.sendall(json.dumps({"do": "next", "remark": remark}).encode() + b"\n")
+        sock.sendall(json.dumps(dict(given, do="next")).encode() + b"\n")
         while not data.endswith(b"\n"):
             part = sock.recv(65536)
             if not part:
@@ -79,11 +83,13 @@ def _wait(number, remark):
 
 
 def _call(number, params):
-    remark = (params.get("arguments") or {}).get("remark")
+    asked = params.get("arguments") or {}
+    given = {"remark": asked["remark"] if isinstance(asked.get("remark"), str) else "",
+             "important": asked.get("important") is True, "first": asked.get("first") is True}
     try:
         if params.get("name") != "next":
             raise ValueError("unknown tool")
-        content = _wait(number, remark if isinstance(remark, str) else "")
+        content = _wait(number, given)
         _send({"id": number, "result": {"content": content}})
     except Exception as error:
         _send({"id": number, "result": {"content": [{"type": "text", "text": str(error)}], "isError": True}})

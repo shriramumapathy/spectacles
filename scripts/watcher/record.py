@@ -10,14 +10,14 @@ import re
 import shutil
 import time
 
-from . import SLUG
+from . import SLUG, sync
 
 MOST = 500_000_000      # bytes of pictures before the oldest are dropped
 WEEK = 7 * 86400
 DAY = 86400
 PAGE = 24000            # characters printed at once
 USAGE, TRANSCRIPT = "usage.json", "transcript"      # what a watch cost, and where Claude Code counted it
-STILL = re.compile(r"[0-9]{14}-[0-9]{4,}\.png")
+STILL = re.compile(r"[0-9]{14}-[0-9]{4,}b?\.png")
 
 
 def folder():
@@ -112,7 +112,8 @@ class Record:
         entry = dict(data, at=at or time.time(), kind=kind)
         try:
             if picture:
-                name = f"{time.strftime('%Y%m%d%H%M%S', time.localtime(entry['at']))}-{data.get('look', 0):04d}.png"
+                name = f"{time.strftime('%Y%m%d%H%M%S', time.localtime(entry['at']))}-{data.get('look', 0):04d}"
+                name += "b.png" if data.get("burst") else ".png"
                 target = os.path.join(folder(), name)
                 shutil.copyfile(picture, target)
                 os.chmod(target, 0o600)
@@ -205,6 +206,7 @@ def show(start=None, end=None):
 
     def clock(at):
         return time.strftime("%H:%M:%S", time.localtime(at))
+    strips = [(e["look"], e["spans"]) for e in entries() if e["kind"] == "stills" and e.get("spans")]
     lines, size, day = [], 0, None
     for e in found:
         kind, line = e["kind"], None
@@ -215,10 +217,11 @@ def show(start=None, end=None):
         elif kind == "stills":
             path = os.path.join(folder(), e.get("picture", ""))
             taken = ", ".join(clock(t)[3:] for t in e["times"])
-            line = (f"seen: {len(e['times'])} still{'s' if len(e['times']) > 1 else ''} ({taken}) "
+            line = (f"seen, look {e.get('look')}: {'burst of ' if e.get('burst') else ''}{len(e['times'])} still{'s' if len(e['times']) > 1 else ''} ({taken}) "
                     + (path if e.get("picture") and os.path.exists(path) else "(picture no longer kept)"))
         elif kind == "heard":
-            line = f"heard{' voice ' + e['voice'] if e.get('voice') else ''}: \u201c{e['text']}\u201d"
+            words = sync.place(e["text"], sync.times(e["at"], e["text"], e.get("times"), e.get("to")), strips)
+            line = f"heard{' voice ' + e['voice'] if e.get('voice') else ''}: \u201c{words}\u201d"
         elif kind in ("sounds", "title", "note", "remark", "asked"):
             line = {"sounds": "sounds: ", "title": "window title: ", "note": "note: ", "remark": "Claude said: ",
                     "asked": "the user asked on the frame: "}[kind] + e["text"]

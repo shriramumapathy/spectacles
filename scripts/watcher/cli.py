@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 
-from . import NAME, SLUG, __version__, hearing, record, runtime, settings, usage
+from . import NAME, SLUG, __version__, hearing, personas, record, runtime, settings, usage
 from .daemon import EVERY, MODES, serve
 
 PYTHONS = ("/usr/bin/python3", "/usr/bin/python3.14", "/usr/bin/python3.13", "/usr/bin/python3.12",
@@ -106,6 +106,8 @@ def start(args):
     problem = cannot_watch()
     if problem:
         return fail(problem)
+    if args.persona == "custom" and not settings.load()["custom"]:
+        return fail("the custom persona has no instructions yet. Write them with: settings custom '...'")
     wanted = args.sound
     args.sound = bool(wanted and hearing.chosen())
     python = sys.executable
@@ -118,7 +120,7 @@ def start(args):
                         "gstreamer1.0-pipewire).")
     read, write = os.pipe()
     command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every or 0),
-               str(int(args.sound)), str(write), args.language or "-"]
+               str(int(args.sound)), str(write), args.language or "-", args.persona or "-"]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[write],
                          start_new_session=True, cwd="/")
@@ -134,7 +136,11 @@ def start(args):
     every = f", every {reply['every']:g}s" if args.mode in EVERY else ""
     print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
           f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted, args.language)}")
-    print(f"Helper model: {settings.load()['model']}.")
+    now = settings.load()
+    beside = now["chat"] == "off" or (now["chat"] == "auto" and args.mode == "video")
+    print(f"Helper model: {now['model']}. Persona: {args.persona or now['persona']}. Remarks show beside the box"
+          + (" only, not in the chat." if beside else " and in the chat."
+             if now["chat"] == "on" else " and in the chat, or only beside the box once it turns out to be a video."))
     return 0
 
 
@@ -142,7 +148,7 @@ def run_serve(args):
     def tell(message):
         with os.fdopen(args.fd, "w") as pipe:
             pipe.write(json.dumps(message) + "\n")
-    serve(args.mode, args.every or None, bool(args.sound), args.language.strip("-"), tell)
+    serve(args.mode, args.every or None, bool(args.sound), args.language.strip("-"), args.persona.strip("-"), tell)
     return 0
 
 
@@ -225,8 +231,17 @@ def run_settings(args):
         runtime.ask(do="settings")
         print("Saved. It applies right away, and in every session from now on.")
     for name, (default, choices, about) in settings.ALL.items():
-        allowed = ", ".join(choices) if choices else "auto or a language code"
+        allowed = ", ".join(choices) if choices else "your text" if name == "custom" else "auto or a language code"
+        if name == "custom":
+            now = dict(now, custom=now["custom"] and f"\u201c{now['custom']}\u201d" or "(empty)")
+            default = now["custom"]
         print(f"{name}: {now[name]}{'' if now[name] == default else f' (normally {default})'}. {about} [{allowed}]")
+    return 0
+
+
+def run_personas(_args):
+    now = settings.load()
+    print(personas.show(now["persona"], now["custom"]))
     return 0
 
 
@@ -271,9 +286,12 @@ def fail(message):
 def change(args):
     if args.sound == "on" and not hearing.chosen():
         return needs_hearing()
+    if args.persona == "custom" and not settings.load()["custom"]:
+        print("The custom persona has no instructions yet. Write them with: settings custom '...'")
+        return 1
     sound = None if args.sound is None else args.sound == "on"
     return show(runtime.ask(do="set", mode=args.mode, every=args.every, sound=sound,
-                            language=args.language), better(args.language))
+                            language=args.language, persona=args.persona), better(args.language))
 
 
 def show(reply, more=""):
@@ -291,7 +309,7 @@ def show(reply, more=""):
         every = f" every {reply['every']:g}s" if reply["mode"] in EVERY else ""
         sound = ", with sound" if reply["sound"] else ""
         sound += " (speech model still loading)" if reply.get("loading") else ""
-        print(f"{reply['state']}, mode {reply['mode']}{every}{sound}, {reply['looks']} looks, "
+        print(f"{reply['state']}, mode {reply['mode']}{every}{sound}, persona {reply['persona']}, {reply['looks']} looks, "
               f"box {reply['width']}x{reply['height']}{'.' + more if more else ''}")
     else:
         looks = reply.get("looks", 0)
@@ -308,13 +326,17 @@ def main(argv=None):
     p.add_argument("--every", type=seconds)
     p.add_argument("--sound", action="store_true", help="also hear what the computer is playing")
     p.add_argument("--language", type=language, help="what is spoken, for this watch only")
+    p.add_argument("--persona", choices=personas.NAMES, help="who does the talking, for this watch only")
     p.set_defaults(run=start)
     p = sub.add_parser("set", help="change mode while watching")
     p.add_argument("--mode", choices=MODES)
     p.add_argument("--every", type=seconds)
     p.add_argument("--sound", choices=("on", "off"))
     p.add_argument("--language", type=language, help="what is spoken, for this watch only")
+    p.add_argument("--persona", choices=personas.NAMES, help="who does the talking, for this watch only")
     p.set_defaults(run=change)
+    p = sub.add_parser("personas", help="print what every persona is told")
+    p.set_defaults(run=run_personas)
     p = sub.add_parser("hearing", help="the optional speech engine")
     p.add_argument("what", nargs="?", choices=("status", "install", "remove"), default="status")
     p.add_argument("language", nargs="?", choices=hearing.LANGUAGES, default="european")
@@ -346,6 +368,7 @@ def main(argv=None):
     p.add_argument("sound", type=int)
     p.add_argument("fd", type=int)
     p.add_argument("language")
+    p.add_argument("persona")
     p.set_defaults(run=run_serve)
     p = sub.add_parser("_listen")
     p.add_argument("used", type=int, nargs="?", default=0)

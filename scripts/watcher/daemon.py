@@ -16,10 +16,11 @@ import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import time
 from collections import deque
 
-from . import SLUG, film, hearing, png, runtime, settings, snap, ui
+from . import SLUG, film, hearing, personas, png, runtime, settings, snap, sync, ui
 from .detect import Detector, describe
 from .film import Reel
 from .record import Record
@@ -28,6 +29,8 @@ from .sources import Cancelled, SourceError, open_source
 from .xlib import Cairo, Display, Missing
 
 TICK = 0.4
+QUICK_TICK = 0.12   # while something moves fast
+SCENES, SCENES_SPAN = 4, 30.0      # whole-box changes in that many seconds, with someone talking, are film too
 FILM_TICK = 0.25    # a little faster for film, so that quick cuts are seen
 KEEP_FRAMES = 12
 LONELY = 300        # seconds without Claude before the watcher gives up
@@ -58,7 +61,9 @@ CALM = 20           # seconds without motion before film counts as over
 SHUT = 2            # seconds a listener gets to confirm that the sound is shut
 FINISH = 45         # most seconds to work out sound that was already heard
 LATE = 12           # seconds after which a line is marked as old
-TALKATIVE = 45      # seconds after a remark in which the helper is reminded of it
+TALKATIVE = 45      # seconds after a remark in which a persona without a pace is reminded of it
+HOLD = 8.0          # most seconds a strip waits for the words that belong to it
+STRIPS = 40         # strips remembered, to say what was on screen when a late line was said
 URGENT = 6.0            # seconds per strip just after the user asked for something
 URGENT_FOR = 60.0
 HEARD_EVERY = 15        # seconds between batches of speech when there is no picture to go with it
@@ -70,9 +75,10 @@ MOTION_SHARE, MOTION_SPAN, MOTION_ON, MOTION_OFF = 0.12, 8.0, 0.6, 0.15
 
 
 class Watcher:
-    def __init__(self, mode, every, sound=False, language=""):
+    def __init__(self, mode, every, sound=False, language="", persona=""):
         self.mode, self.every, self.sound = mode, every, sound      # every is None unless the user asked
         self.settings = settings.load()
+        self.persona = persona          # for this watch only, before the setting
         self.record = None              # opened with the first thing worth keeping
         self.title, self.title_since, self.title_next = "", 0.0, ("", 0)
         self.title_checked = 0.0
@@ -108,6 +114,8 @@ class Watcher:
         self.last_sent = None
         self.steady = None
         self.rolling = False            # the box holds film
+        self.scenes = deque(maxlen=SCENES)      # when the whole box last changed
+        self.talked = 0.0               # when someone was last heard speaking
         self.motion = deque()
         self.memory = Memory()
         self.loop_told = False
@@ -119,10 +127,12 @@ class Watcher:
         # sound
         self.ears = None                # the listening process, only while Claude may hear
         self.ears_buffer = b""
-        self.heard = []                 # (time, words, said before, voice, piece)
+        self.heard = []                 # (time, words, said before, voice, piece, time of each word)
+        self.worked_out = 0.0           # everything said up to here has been passed on
+        self.strips = deque(maxlen=STRIPS)      # (look, what was on screen when)
         self.voice_of = {}              # piece: its letter, when that changed later
         self.letters_used = 0
-        self.noises = []                # names, in order, once each
+        self.noises = []                # (time, name), once each
         self.last_heard = 0.0
         self.log = deque(maxlen=200)    # (time, words, voice, piece), for answering questions
         self.setup, self.setup_buffer = None, b""
@@ -310,7 +320,9 @@ class Watcher:
                     self._drop_ears()       # it never confirmed, so make sure
                 self._tick(now)
                 took = time.monotonic() - now
-                pace = FILM_TICK if (self.rolling or self.mode == "video") and took < 0.08 else TICK
+                pace = TICK
+                if (self.rolling or self.mode == "video") and took < 0.08:
+                    pace = QUICK_TICK if self.reel.quick and took < 0.05 else FILM_TICK
                 next_tick = now + pace
             fds = [self.display.fd, self.server] + self.clients
             fds += [f for f in (self.listener, self.helper, self.ears and self.ears.stdout,
@@ -389,6 +401,11 @@ class Watcher:
         if self.kind == "video":        # the user picked a player, so it is film even when paused
             self.rolling = True
             return
+        if self.detector.share >= 0.5:      # a cut, or the next slide of a talk
+            self.scenes.append(now)
+            if len(self.scenes) == SCENES and now - self.scenes[0] <= SCENES_SPAN and self.talked \
+                    and time.time() - self.talked <= SCENES_SPAN:
+                self._roll(now)
         self.motion.append((now, self.detector.share >= MOTION_SHARE))
         while self.motion[0][0] < now - MOTION_SPAN:
             self.motion.popleft()
@@ -396,14 +413,19 @@ class Watcher:
             return
         moving = sum(m for _, m in self.motion) / len(self.motion)
         if not self.rolling and moving >= MOTION_ON:
-            self.rolling, self.moved_at = True, now
-            self.reel.drop()
-            self.reel.last = None
+            self._roll(now)
         elif self.rolling:
             if moving > MOTION_OFF:
                 self.moved_at = now
             elif now - self.moved_at >= CALM:       # a quiet scene is still film
                 self.rolling = False
+
+    def _roll(self, now):
+        self.moved_at = now
+        if not self.rolling:
+            self.rolling = True
+            self.reel.drop()
+            self.reel.last = None
 
     def _free(self, now):
         """Is Claude ready for something new?"""
@@ -416,6 +438,9 @@ class Watcher:
         period = self.every or (EVERY.get(self.mode) or STRIP_EVERY[self.mode]) * detail["pace"]
         if self.reel.cuts >= MANY_CUTS and detail["rush"] and not self.every:
             period = min(period, detail["rush"])
+        keen = personas.look(self._persona())
+        if keen and not self.every:
+            period = min(period, keen)
         return min(period, URGENT) if now < self.urgent else period
 
     def _read_title(self, now):
@@ -440,6 +465,21 @@ class Watcher:
         else:
             return
         self._keep("title", text=title)
+
+    def _persona(self):
+        return self.persona or self.settings["persona"]
+
+    def _in_chat(self, important):
+        """Whether a remark also goes to the chat, where each one makes Claude read everything again."""
+        if self.settings["chat"] != "auto":
+            return self.settings["chat"] == "on"
+        return important or not (self.rolling or self.mode == "video")
+
+    def _known(self):
+        """Up to when a strip may show pictures: as far as the words are known, so the two stay together."""
+        if not (self.sound and self.hears and self.ears_loaded) or self.briefs:
+            return float("inf")
+        return max(self.worked_out, time.time() - HOLD)
 
     def _keep(self, kind, **data):
         """Add to the timeline."""
@@ -474,11 +514,17 @@ class Watcher:
             self.reel.shots.clear()     # paused, or a still picture
             self.last_sent = now
             return self._hand_heard(now)
+        end = float("inf") if first else self._known()
+        reel = self.reel.until(end)
+        if not reel or (end != float("inf") and reel[-1][0] - reel[0][0] < min(3.0, self._period(now) / 2)):
+            return                      # the words for these pictures are still being worked out
         few, many = DETAIL[self.settings["detail"]]["stills"]
-        begun = self.reel.shots[0][0]
-        shots = film.choose(self.reel.shots, many if self.reel.cuts >= MANY_CUTS else few)
-        if not self.briefs and self.memory.looped(shots):
-            self.reel.drop()
+        begun, ended = reel[0][0], reel[-1][0]
+        shots = film.choose(reel, many if self.reel.cuts >= MANY_CUTS else few)
+        fresh = any(not h[2] for h in self.heard if h[0] <= end)      # new words need their pictures
+        if not self.briefs and not fresh and self.memory.looped(shots):
+            self.reel.shots = self.reel.shots[len(reel):]
+            self.reel.last = reel[-1][1]
             self.last_sent = now
             lines = self._heard_lines(now, fresh_only=True)
             if lines or not self.loop_told:
@@ -487,24 +533,40 @@ class Watcher:
                 self._hand(now, lines + ["The video has looped. Repeats are left out until something new comes."])
             return
         self.loop_told = False
-        times, pixels, width, height = self.reel.cut(raw, shots)
+        fast = film.burst(reel) if self.settings["detail"] != "low" else []
+        spans = film.spans(reel, shots)
+        times, pixels, width, height = self.reel.cut(raw, shots, None if end == float("inf") else end)
         self.looks += 1
+        self.strips.append((self.looks, spans))
         self.last_sent = now
         if self.mode != "video":
             self.detector.take(now)
         path = self._save(f"{self.looks:04d}.png", pixels, width, height)
-        self._prune()
-        self.frame.update(looks=self.looks)
         if first:
             what = "first look at the video"
         elif len(times) == 1:
             what = "video, 1 still, the picture barely moved"
         else:
             stamps = ", ".join(self._clock(t)[3:] for t in times)
-            what = (f"video from {self._clock(begun)[3:]} to {self._clock()[3:]}, {len(times)} stills in reading "
+            what = (f"video from {self._clock(begun)[3:]} to {self._clock(ended)[3:]}, {len(times)} stills in reading "
                     f"order, taken at {stamps} (minutes:seconds)")
-        self._keep("stills", at=times[0], times=times, look=self.looks, picture=path)
-        self._hand(now, self._heard_lines(now) + [f"look {self.looks} ({self._clock()}): {what}"], [path])
+        paths = [path]
+        self._keep("stills", at=times[0], times=times, look=self.looks, picture=path, spans=spans)
+        if fast:
+            moments = [shot[0] for shot in fast]
+            paths.append(self._burst(self.looks, fast))
+            what += (f". The second picture is a burst: {len(moments)} stills of the fastest moment, from "
+                     f"{self._clock(moments[0])[3:]} on, {(moments[-1] - moments[0]) / (len(moments) - 1):.1f}s apart")
+        self._prune()
+        self.frame.update(looks=self.looks)
+        self._hand(now, self._heard_lines(now, until=end) + [f"look {self.looks} ({self._clock()}): {what}"], paths)
+
+    def _burst(self, look, fast):
+        """Save the fastest moment as a picture of its own."""
+        moments, pixels, width, height = self.reel.burst(fast)
+        path = self._save(f"{look:04d}-burst.png", pixels, width, height)
+        self._keep("stills", at=moments[0], times=moments, look=look, picture=path, burst=True)
+        return path
 
     # looks
 
@@ -583,19 +645,26 @@ class Watcher:
     def _hand(self, now, lines, pictures=()):
         briefs, self.briefs = self.briefs, []
         news, self.news = self.news, []
-        if not self.direct and not self.greeted:
+        about = []
+        if not self.greeted:
             self.greeted = True
-            news.insert(0, f"Sound is {'on' if self.sound else 'off'}.")
+            about = textwrap.wrap(personas.brief(self._persona(), self.settings["custom"]), LINE if self.direct else 9999)
+            if not self.direct:
+                news.insert(0, f"Sound is {'on' if self.sound else 'off'}.")
         if self.remarks and not self.direct and (self.rolling or self.mode == "video"):
-            since = time.time() - self.remarks[-1][0]
-            if since < TALKATIVE:
-                news.append(f"You last spoke {since:.0f}s ago.")
-        lines = [f"from the user: {b}" for b in briefs] + [f"note: {n}" for n in news] + list(lines)
+            since, pace = time.time() - self.remarks[-1][0], personas.pace(self._persona())
+            if since < (pace or TALKATIVE):
+                news.append(f"You last spoke {since:.0f}s ago." + (
+                    f" At your pace, the next remark comes after {self._clock(self.remarks[-1][0] + pace)[3:]}, unless "
+                    "it can't wait." if pace else ""))
+        lines = (about + [f"from the user: {b}" for b in briefs] + [f"note: {n}" for n in news] + list(lines))
         if self.direct:
             if pictures:
                 self.unseen = (self.looks, now)
                 lines[-1] += f". Read {pictures[0]}"
-                if len(pictures) > 1:
+                if len(pictures) > 1 and "-burst" in pictures[1]:
+                    lines[-1] += f" and {pictures[1]}"
+                elif len(pictures) > 1:
                     lines[-1] += f" or, for just the changed part at full detail, {pictures[1]}"
             for line in lines:
                 self._say(line)
@@ -612,15 +681,17 @@ class Watcher:
         if lines or self.briefs or (self.news and self.helper):
             self._hand(now, lines)
 
-    def _heard_lines(self, now, fresh_only=False):
+    def _heard_lines(self, now, fresh_only=False, until=float("inf")):
         """What was said since last time, in lines short enough to arrive whole."""
         self.last_heard = now
-        heard, self.heard = self.heard, []
+        heard, self.heard = ([h for h in self.heard if h[0] <= until], [h for h in self.heard if h[0] > until])
+        look = self.strips[-1][0] if self.strips else None
         noises, self.noises = self.noises, []
         lines, line = [], ""
-        for at, words, before, voice, piece_id in heard:
+        for at, words, before, voice, piece_id, moments in heard:
             if before and fresh_only:
                 continue
+            words = sync.place(words, moments, self.strips, look)
             piece = self._quote(at, words, self.voice_of.get(piece_id, voice))
             late = time.time() - at
             if late > LATE:
@@ -632,7 +703,7 @@ class Watcher:
         if line:
             lines.append(f"heard: {line}")
         if noises and (lines or not fresh_only):
-            lines.append(f"sounds: {', '.join(noises[:6])}")
+            lines.append(f"sounds: {', '.join(f'{name} from {self._clock(at)[3:]}' for at, name in noises[:6])}")
         return lines
 
     def _quote(self, at, words, voice):
@@ -657,6 +728,7 @@ class Watcher:
         if self.helper:
             self.helper.close()
         self.helper = self.helper_left = None
+        self.greeted = False
         self.helper_due = time.monotonic() + 3
         self._show()
 
@@ -685,7 +757,7 @@ class Watcher:
         except OSError:
             return False
 
-    def _remark(self, text):
+    def _remark(self, text, important=False):
         """The helper has something to say."""
         text = " ".join(text.split())[:REMARK]
         if not text:
@@ -694,7 +766,7 @@ class Watcher:
         self._keep("remark", text=text)
         self.frame.say(text)
         line = f"remark ({self._clock()}): {text}"
-        if not self._say(line):
+        if self._in_chat(important) and not self._say(line):
             self.unsaid = (self.unsaid + [line])[-5:]
 
     def _asked(self, question):
@@ -737,6 +809,10 @@ class Watcher:
             lines.append("Heard in the last minute or so: " + " ".join(reversed(said)))
         elif not self.sound:
             lines.append("Sound is off, so nothing was heard.")
+        lately = [f"{self._clock(at)[3:]} \u201c{text}\u201d" for at, text in list(self.remarks)[-3:]
+                  if time.time() - at < 180]
+        if lately and not self._in_chat(False):
+            lines.append("Your helper's latest remarks, shown beside the box only: " + " ".join(lately))
         if self.record and self.record.on:
             lines.append("For anything earlier, or in detail, the record command prints the whole timeline.")
         # They may be replaying something on purpose, so nothing counts as a repeat any more.
@@ -750,7 +826,7 @@ class Watcher:
         self.frame.set_sound(self.sound)
         self.frame.update(state=state, mode=self.mode)
         if state in (ui.Frame.PAUSED, ui.Frame.WAITING):
-            self.heard, self.noises, self.reel.shots = [], [], []
+            self.heard, self.noises, self.reel.shots, self.worked_out = [], [], [], 0.0
         self._tune()
 
     def _pause(self, paused, who):
@@ -865,8 +941,13 @@ class Watcher:
             piece = note.get("id")
             self._count_letters(voice)
             self.log.append((at, text, voice, piece))
-            self._keep("heard", at=at, text=text, voice=voice, **({"id": piece} if piece else {}))
-            self.heard.append((at, text, self.memory.heard_before(at, text), voice, piece))
+            self.talked = time.time()
+            moments = sync.times(at, text, note.get("times"), note.get("to"))
+            self._keep("heard", at=at, text=text, voice=voice, times=[round(m - at, 2) for m in moments],
+                       **({"id": piece} if piece else {}))
+            self.heard.append((at, text, self.memory.heard_before(at, text), voice, piece, moments))
+        elif kind == "upto":
+            self.worked_out = max(self.worked_out, note["at"])
         elif kind == "voices":
             self._new_letters(note["ids"])
         elif kind == "deaf":
@@ -879,11 +960,12 @@ class Watcher:
                 self.news.append("Sound is on now, so you also get what is said.")
         elif kind == "sounds":
             self._keep("sounds", at=note["at"], text=", ".join(note["names"]))
-            self.noises += [n for n in note["names"] if n not in self.noises]
+            known = [name for _at, name in self.noises]
+            self.noises += [(note["at"], n) for n in note["names"] if n not in known]
         elif kind == "skipped":
             words = "(some speech was skipped: this computer could not keep up)"
             self._keep("heard", text=words)
-            self.heard.append((time.time(), words, False, "", None))
+            self.heard.append((time.time(), words, False, "", None, []))
 
     def _count_letters(self, voice):
         number = 0
@@ -893,7 +975,7 @@ class Watcher:
 
     def _new_letters(self, changed):
         """More speech showed that some earlier lines were another voice."""
-        waiting = {piece for *_, piece in self.heard}
+        waiting = {h[4] for h in self.heard}
         told = [f"{self._clock(at)[3:]} is {'voice ' + changed[piece] if changed[piece] else 'an unknown voice'}"
                 for at, _words, voice, piece in self.log
                 if piece in changed and piece not in waiting
@@ -977,7 +1059,9 @@ class Watcher:
             if self.helper:
                 self.helper.close()
             self.helper, self.helper_since, self.helper_left, self.helper_due = sock, now, now, None
-            self._remark(request.get("remark") or "")
+            if request.get("first"):
+                self.greeted = False        # a new helper, which has not been told anything yet
+            self._remark(request.get("remark") or "", bool(request.get("important")))
             self._show()
             return None
         if do == "settings":
@@ -1045,6 +1129,9 @@ class Watcher:
             self.language = request["language"]
             if self.ears:
                 self._order(f"change {self.language}")
+        if request.get("persona") and request["persona"] != self._persona():
+            self.persona = request["persona"]
+            self._new_persona()
         if mode in MODES:
             self.every = request.get("every") or (self.every if mode == self.mode else None)
             self.last_sent = None if mode == "interval" else self.last_sent
@@ -1061,8 +1148,15 @@ class Watcher:
             self._show()
         return self._status()
 
+    def _new_persona(self):
+        self.greeted = False            # the next look brings the new instructions
+        self.news.append("The user changed your persona. Start with it now.")
+
     def _new_settings(self):
         old, self.settings = self.settings, settings.load()
+        if any(old[k] != self.settings[k] for k in ("persona", "custom")):
+            self.persona = ""
+            self._new_persona()
         if old["record"] != self.settings["record"]:
             self.record = None
         if any(old[k] != self.settings[k] for k in ("speech", "language")):
@@ -1075,7 +1169,7 @@ class Watcher:
         return {"ok": True}
 
     def _status(self):
-        return {"ok": True, "state": self.frame.state, "mode": self.mode, "every": self.every or EVERY.get(self.mode, 0) * (
+        return {"ok": True, "state": self.frame.state, "mode": self.mode, "persona": self._persona(), "every": self.every or EVERY.get(self.mode, 0) * (
                     DETAIL[self.settings["detail"]]["pace"] if self.mode == "video" else 1),
                 "sound": self.sound, "loading": bool(self.ears and not self.ears_loaded), "looks": self.looks, "width": self.width, "height": self.height}
 
@@ -1092,9 +1186,13 @@ class Watcher:
             return
         try:
             shots = film.choose(self.reel.shots, DETAIL[self.settings["detail"]]["stills"][1])
+            spans = film.spans(self.reel.shots, shots)
+            fast = film.burst(self.reel.shots) if self.settings["detail"] != "low" else []
             times, pixels, width, height = self.reel.cut(self.steady, shots)
             path = self._save("last.png", pixels, width, height)
-            self.record.add("stills", at=times[0], times=times, look=self.looks + 1, picture=path)
+            self.record.add("stills", at=times[0], times=times, look=self.looks + 1, picture=path, spans=spans)
+            if fast:
+                self._burst(self.looks + 1, fast)
         except (OSError, TypeError):
             pass
 
@@ -1149,9 +1247,9 @@ class Watcher:
         self._cleanup(self.reason)
 
 
-def serve(mode, every, sound, language, tell):
+def serve(mode, every, sound, language, persona, tell):
     """Run a watcher. tell(dict) reports once: ready, cancelled or error."""
-    watcher = Watcher(mode, every, sound, language)
+    watcher = Watcher(mode, every, sound, language, persona)
     told = False
     try:
         watcher._tune()        # load the speech models while the user picks a box

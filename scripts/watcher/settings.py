@@ -3,10 +3,16 @@
 import json
 import os
 
-from . import SLUG
+from . import SLUG, personas
 
 # name: (default, choices or None, what it does)
 ALL = {
+    "persona": (personas.DEFAULT, personas.NAMES,
+                "who does the talking: tone and how often. Custom uses your own instructions"),
+    "custom": ("", None, "your own persona, in your own words. Setting it also switches to it"),
+    "chat": ("auto", ("auto", "on", "off"),
+             "whether remarks also go to the chat. Auto keeps remarks on a video beside the box, since each one in "
+             "the chat makes Claude read the whole conversation again"),
     "record": ("session", ("off", "session", "week"),
                "keep what was seen and heard, so Claude can answer in detail later: not at all, "
                "until the Claude session ends, or for a week"),
@@ -14,7 +20,8 @@ ALL = {
                "how closely to look at video. More detail catches more cuts and uses more tokens"),
     "model": ("sonnet", ("haiku", "sonnet", "opus", "fable"),
               "which Claude does the watching. Haiku is the cheapest, and Opus and Fable cost the most"),
-    "voices": ("on", ("on", "off"), "tell voices apart, as voice A, voice B and so on"),
+    "voices": ("off", ("on", "off"), "experimental: tell voices apart, as voice A, voice B and so on. Often wrong "
+                                     "when music is loud"),
     "mixups": ("on", ("on", "off"), "catch lines written in the wrong alphabet, and redo or drop them"),
     "usage": ("on", ("on", "off"),
               "show what a watch cost in tokens, by task and model, when it ends"),
@@ -24,6 +31,10 @@ ALL = {
     "titles": ("on", ("on", "off"),
                "read the title of the window you picked, to notice a new video and get names right"),
 }
+
+
+CUSTOM_MOST = 1200
+VERSION = 2         # of the file. The first one also held whatever was at its default
 
 
 class BadSetting(ValueError):
@@ -36,6 +47,10 @@ def path():
 
 
 def _check(name, value):
+    if name == "custom":
+        if not isinstance(value, str) or len(value) > CUSTOM_MOST or not value.isprintable():
+            raise BadSetting(f"custom is one paragraph of at most {CUSTOM_MOST} characters.")
+        return
     if name not in ALL:
         raise BadSetting(f"There is no setting called {name}. There are: {', '.join(ALL)}.")
     choices = ALL[name][1]
@@ -51,7 +66,10 @@ def load():
     try:
         with open(path(), encoding="utf-8") as file:
             saved = json.load(file)
+        old = saved.pop("version", 1) < VERSION
         for name, value in saved.items():
+            if old and (name, value) == ("voices", "on"):
+                continue            # the default of that time, and not a wish
             _check(name, value)
             out[name] = value
     except (OSError, ValueError, AttributeError, TypeError):
@@ -63,11 +81,19 @@ def change(pairs):
     """Save new values. pairs is a list of (name, value). Returns every setting."""
     for name, value in pairs:
         _check(name, value)
-    now = dict(load(), **dict(pairs))
+    pairs = dict(pairs)
+    if pairs.get("custom"):
+        pairs.setdefault("persona", "custom")
+    now = dict(load(), **pairs)
+    if now["persona"] == "custom" and not now["custom"]:
+        if pairs.get("persona") == "custom":
+            raise BadSetting("There are no instructions of your own yet. Write them with: settings custom '...'")
+        now["persona"] = personas.DEFAULT
     os.makedirs(os.path.dirname(path()), mode=0o700, exist_ok=True)
     fresh = path() + ".new"
     with open(fresh, "w", encoding="utf-8") as file:
-        json.dump(now, file, indent=2)
+        json.dump(dict({n: v for n, v in now.items() if v != ALL[n][0]}, version=VERSION), file, indent=2,
+                  ensure_ascii=False)
         file.write("\n")
     os.replace(fresh, path())
     return now

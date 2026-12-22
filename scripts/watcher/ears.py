@@ -115,6 +115,8 @@ class Listener:
         self.fed = 0
         self.recent, self.done = [], 0      # sound not worked out yet, and where in the stream it begins
         self.now = 0.0          # when the last sound was played
+        self.since = None       # where in the stream the speech going on now began
+        self.told = 0.0         # when progress was last reported
         self.behind = 0.0       # seconds between hearing something and getting to it
 
     def finish(self):
@@ -139,6 +141,13 @@ class Listener:
             self._speech(now)
             if self.fed - self.done > LONGEST * RATE and not self.vad.is_speech_detected():
                 self._missed(now, self._pause())
+            talking = self.vad.is_speech_detected()
+            self.since = (self.fed if self.since is None else self.since) if talking else None
+        if now - self.told >= 0.5:
+            # Up to when everything said has been passed on, so that pictures can wait for their words.
+            self.told = now
+            left = self.fed - max(self.done, self.since - RATE // 2) if self.since is not None else 0
+            self.report("upto", at=now - max(0, left) / RATE)
         if self.behind > HURRY:
             self.span = []
         if len(self.span) >= RATE * SOUND_SPAN:
@@ -290,7 +299,12 @@ def listen(have, used=0, language=""):
         return 1
     hearing.report("loaded")
     while True:
-        got = chunks.get()
+        try:
+            got = chunks.get(timeout=1)
+        except queue.Empty:
+            if tap.shut:            # nothing is playing, so there are no words to wait for
+                hearing.report("upto", at=time.time())
+            continue
         if got is LAST:
             listener.finish()
             hearing.report("finished")

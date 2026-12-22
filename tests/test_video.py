@@ -117,10 +117,10 @@ class Installer(unittest.TestCase):
 class Telling(unittest.TestCase):
     def test_long_speech_arrives_in_short_lines(self):
         watcher = daemon.Watcher("video", 15, True)
-        watcher.heard = [(i, "word " * 20, False, "A", None) for i in range(20)]
-        watcher.noises = ["music", "laughter"]
+        watcher.heard = [(i, "word " * 20, False, "A", None, []) for i in range(20)]
+        watcher.noises = [(0, "music"), (5, "laughter")]
         said = watcher._heard_lines(0)
-        self.assertEqual(said[-1], "sounds: music, laughter")
+        self.assertEqual(said[-1], "sounds: music from 00:00, laughter from 00:05")
         self.assertTrue(all(len(line) < 500 for line in said))
         self.assertEqual(sum(line.count("\u201c") for line in said), 20)
         self.assertFalse(watcher.heard or watcher.noises)
@@ -227,6 +227,7 @@ class VideoDesktop(test_x11.Harness):
         self.addCleanup(sound.terminate)
         time.sleep(1)
         play = ["paplay", os.environ["SPECTACLES_SPEECH"]]
+        self.watch("settings", "voices", "on")
         self.drag(200, 200, 900, 600, args=["--mode", "video", "--sound"])
         self.listen("--looks")
         time.sleep(8)

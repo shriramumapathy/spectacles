@@ -25,6 +25,9 @@ HURRY = 10                              # seconds behind at which the extras are
 ONE_VOICE = 0.50                        # likeness at which a cut turns out not to be one
 CHANGE = 0.36                           # likeness of neighbouring windows below which it does
 
+ENOUGH = 1.5            # seconds of sound that should hold more than one word
+AROUND = 0.3            # seconds of silence for the second try
+
 
 def script(text):
     """The alphabet most letters of a text are in, such as LATIN or TAMIL."""
@@ -317,6 +320,19 @@ class Words:
             language="" if self.language == "auto" else self.language)
 
     def run(self, name, samples):
+        """Returns (text, language), and leaves the time of every token in self.marks."""
+        text, language = self._run(name, samples)
+        if name in MARKED and len(samples) > ENOUGH * RATE and len(text.split()) < 2:
+            # Depending on where exactly a clip is cut, these models can miss all of it. Silence around it helps.
+            marks, quiet = self.marks, [0.0] * int(AROUND * RATE)
+            again, spoken = self._run(name, quiet + list(samples) + quiet)
+            if len(again) > len(text):
+                self.marks = [(max(0.0, at - AROUND), piece) for at, piece in self.marks]
+                return again, spoken
+            self.marks = marks
+        return text, language
+
+    def _run(self, name, samples):
         stream = self.model(name).create_stream()
         stream.accept_waveform(RATE, samples)
         self.model(name).decode_stream(stream)
@@ -451,11 +467,15 @@ class Speech:
             texts = [self._text(samples[start:end], hurry) for start, end, _number in turns]
         else:
             texts = [text]
+        firsts = beginnings(marks)
         for (start, _end, number), words in zip(turns, texts):
             if any(c.isalnum() for c in words):
                 letter = self.voices.letters.get(number, "") if self.voices else ""
                 self.told[number] = letter
                 self._pass_on({"at": at + start / RATE, "text": words, "voice": letter,
+                               "to": at + _end / RATE,
+                               "times": [round(t - start / RATE, 2) for t in firsts
+                                         if start / RATE - 0.1 <= t < _end / RATE - 0.1 or len(turns) == 1],
                                "id": number and f"{os.getpid()}-{number}"}, words)
         self._correct()
 
@@ -476,6 +496,11 @@ class Speech:
         ready = self.alphabet.settle(item, text) if self._checked() else [item]
         for one in ready:
             self.say(one or {"at": time.time(), "text": "(one line was not clear)", "voice": ""})
+
+
+def beginnings(marks):
+    """When each word begins."""
+    return [at for i, (at, piece) in enumerate(marks or []) if not i or piece[:1] in (" ", "\u2581")]
 
 
 def share(marks, starts):

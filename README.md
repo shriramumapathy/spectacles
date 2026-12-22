@@ -2,7 +2,7 @@
 
 # Spectacles for Claude
 
-Pick a video, a window or any part of your screen. Claude watches it and speaks up when there is something worth saying, beside the box and in your chat, until you tell it to stop. It can listen along too.
+Pick a video, a window or any part of your screen. Claude watches it and speaks up when there is something worth saying, beside the box or in your chat, until you tell it to stop. It can listen along too.
 
 ![A video page with striped tape around the player. A tab above reads "Claude can see this box", with Ask, Pause and Stop buttons. A caption below holds a remark from Claude.](docs/frame.png)
 
@@ -65,7 +65,11 @@ Say `/spectacles:on watch this with me`, then click the player. If you forget to
 
 Claude doesn't see motion. About every 15 seconds it gets a strip of up to six stills, picked where the picture changed most. With sound on, it also gets a transcript of what was said and a guess at sounds such as music or laughter. So it follows the story and the jokes, some seconds behind you, but it can't judge a melody, a tone of voice or a fast move between two stills. When a short video loops, the repeats are skipped. When the cuts come fast, the strips come sooner and hold up to nine stills.
 
-**Who is speaking.** Claude hears voices as A, B, C and so on, told apart by sound on your computer. It only knows names from captions, titles and what people call each other. Loud music, shouting, quick back-and-forth and people talking over each other cause mistakes. `A?` means probably A. The letters settle as more is heard, so earlier lines can still get a better one. When another video starts, new letters are used.
+**Fast moments.** When something moves quickly inside a scene, Claude also gets a burst: four stills within about a second. It still misses things. Then it should tell you what it saw before and after, and not make up the middle.
+
+**Words and pictures stay together.** A strip waits up to 8 seconds for the words that belong to it, and every line says which still was on screen when it was spoken.
+
+**Who is speaking (experimental, off).** Turn on `voices`, and Claude hears voices as A, B, C and so on, told apart by sound on your computer. Without it, Claude has to work out the speaker from what is said, and should call it a guess. It only knows names from captions, titles and what people call each other. Loud music, shouting, quick back-and-forth and people talking over each other cause mistakes. `A?` means probably A. The letters settle as more is heard, so earlier lines can still get a better one. When another video starts, new letters are used.
 
 **Ask about it afterwards.** Everything Claude saw and heard goes into a record with exact times, so "who said that?" or "give me a shot by shot rundown" gets answered from what was really there. The record is deleted when your Claude session ends, or when you ask.
 
@@ -73,8 +77,8 @@ Claude doesn't see motion. About every 15 seconds it gets a strip of up to six s
 
 | | Download | Kept on disk |
 | - | - | - |
-| English and 24 other European languages | 565 MB | 730 MB |
-| Hindi, or Tamil (each) | 275 MB | 275 MB |
+| English (beta) and 24 other European languages | 565 MB | 730 MB |
+| Hindi, or Tamil (each, experimental) | 275 MB | 275 MB |
 | About 99 languages, such as Japanese or Arabic (less accurate) | 715 MB | 445 MB |
 
 A second one downloads less, because they share about 76 MB. Say what is spoken, as in `/spectacles:on watch this Tamil trailer with me, with sound`, and the right one is used for that watch. With the 99-language one installed next to others, Claude also notices the language by itself. Expect more mistakes in Tamil than in Hindi, and in both when music is loud.
@@ -83,16 +87,36 @@ Listening uses about half a GB to 1 GB of memory, or 2 GB while two are loaded. 
 
 Some streaming services block screen capture, so Claude sees black. It can still listen.
 
+## Who does the talking
+
+Pick a persona for the tone and for how much it talks:
+
+| Persona | What it is like | Speaks at most |
+| - | - | - |
+| **friend** | easygoing company, a few remarks | about every 35 seconds, less in long videos |
+| commentator | live play-by-play | about every 8 seconds |
+| heckler | dry jokes at the video's expense | about every 20 seconds |
+| editor | how it is made: cuts, sound, structure | about once a minute |
+| lookout | nearly silent, only what you would have missed | about every 3 minutes |
+| custom | your own words | as you say |
+
+For one watch, just say it: `/spectacles:on heckle this film with me`. To keep one, ask for it or use `/spectacles:settings`. For your own, describe it, as in "talk like a nervous football coach, only when it matters".
+
+Remarks on a video show beside the box. To have them in the chat too, set `chat` to on.
+
 ## Settings
 
 Run `/spectacles:settings` to see and change them, or just ask, for example "look more closely" or "don't keep a record". They apply right away and stay for later sessions. A new `model` counts from the next watch, unless you ask Claude to switch during one.
 
 | Setting | Choices | What it does |
 | - | - | - |
+| `persona` | **friend**, commentator, heckler, editor, lookout, custom | Tone, and how often it speaks |
+| `custom` | your own text | Instructions for your own persona |
+| `chat` | **auto**, on, off | Whether remarks also go to the chat. Auto keeps remarks on a video beside the box, except important ones |
 | `record` | off, **session**, week | How long the record of what was seen and heard is kept |
 | `model` | haiku, **sonnet**, opus, fable | Which Claude does the watching. Haiku is the cheapest, and Opus and Fable cost the most |
 | `detail` | low, **normal**, high | How closely Claude looks at video. High catches more cuts and uses up to about three times the tokens. Low uses about half. |
-| `voices` | **on**, off | Tell voices apart |
+| `voices` | on, **off** | Experimental: tell voices apart |
 | `mixups` | **on**, off | Catch lines written in the wrong alphabet, and redo or drop them |
 | `usage` | **on**, off | Show what a watch cost in tokens when it ends |
 | `speech` | **auto**, european, world, hindi, tamil | Which speech model to use |
@@ -123,7 +147,7 @@ They live in `~/.config/spectacles/settings.json`.
 
 A helper agent does the looking, so your main conversation spends tokens only on remarks and your questions. The helper runs on Claude Sonnet, whatever model your conversation uses. The `model` setting changes that. When you ask for a rundown afterwards, your main conversation opens the pictures itself. Each picture the helper gets uses tokens like any other image, whether or not it says something. A calm box costs little. A video sends a strip about every 15 to 20 seconds, or up to 240 an hour, and more often while the cuts come fast. A long film uses a lot of tokens, so ask for a longer gap, such as "every 30 seconds", if that matters to you. Blinking cursors, spinners and clocks with seconds are ignored. A smaller box is cheaper and easier for Claude to read.
 
-**See the numbers.** When a watch ends, Claude shows a table of the tokens it used: by task, such as watching, making remarks or answering you, and by model, with each one's share. Ask "how many tokens was that?" to see it again, with later questions included. **Start in a fresh conversation for a long commentary.** Each remark Claude posts in the chat makes it read the whole conversation again, so in a long one that can cost more than the watching itself.
+**See the numbers.** When a watch ends, Claude shows a table of the tokens it used: by task, such as watching, making remarks or answering you, and by model, with each one's share. Ask "how many tokens was that?" to see it again, with later questions included. **Remarks in the chat cost extra.** Each one makes Claude read the whole conversation again, which can cost more than the watching itself. That is why remarks on a video stay beside the box. If you set `chat` to on, start in a fresh conversation. The commentator also costs more than the others, because it looks more often.
 
 Most of the tokens are input read again from the cache, which costs far less than new input, so the table shows shares of cost too. The dollar figure is an estimate at API prices from December 2026. A Claude plan doesn't charge per token.
 
