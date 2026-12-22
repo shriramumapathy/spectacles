@@ -1,7 +1,7 @@
 {
   "name": "spectacles",
   "displayName": "Spectacles for Claude",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Draw a box on your screen and Claude watches it live, commenting in the chat on whatever you asked for, until you stop it. It can also watch a video with you and listen along. Linux.",
   "author": {
     "name": "shriramumapathy",
@@ -22,5 +22,14 @@
     "linux",
     "video",
     "audio"
-  ]
+  ],
+  "mcpServers": {
+    "watcher": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/watch.py",
+        "_tools"
+      ]
+    }
+  }
 }

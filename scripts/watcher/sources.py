@@ -32,6 +32,10 @@ class X11Source:
         self.box = box
         return box[2], box[3]
 
+    def look_at(self, rect):
+        """Pixels of any part of the screen, for finding the video again. Never shown to Claude."""
+        return self.dp.grab_pixels(rect)
+
     def grab(self):
         return self.dp.grab_pixels(self.box)
 

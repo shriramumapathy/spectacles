@@ -13,6 +13,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -89,18 +90,18 @@ PARTS = {
         "audio-tagging-models/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19.tar.bz2",
         "84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3",
         ("model.int8.onnx", "class_labels_indices.csv")),
-    "english": (
-        "asr-models/sherpa-onnx-moonshine-base-en-int8.tar.bz2",
-        "21870cecaa2e44e4e2bf63e02d1072bed183ccd10284871353bd9d24dad14e5e",
-        ("preprocess.onnx", "encode.int8.onnx", "uncached_decode.int8.onnx", "cached_decode.int8.onnx",
-         "tokens.txt", "LICENSE")),
-    "any": (
-        "asr-models/sherpa-onnx-whisper-base.tar.bz2",
-        "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
-        ("base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt")),
+    "european": (           # NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0
+        "asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+        "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+        ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")),
+    "world": (              # OpenAI Whisper small, MIT
+        "asr-models/sherpa-onnx-whisper-small.tar.bz2",
+        "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
+        ("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")),
 }
-DOWNLOAD_MB = {"english": 295, "any": 255}
-LANGUAGES = ("english", "any")
+DOWNLOAD_MB = {"european": 535, "world": 685}
+LANGUAGES = ("european", "world")
+OLD = ("english", "any")    # models from version 0.2, still used until replaced
 
 
 class HearingError(Exception):
@@ -128,7 +129,7 @@ def installed():
     """The languages Claude can hear right now, for this Python."""
     if not all(os.path.isdir(p) for p in (_engine_dir(), part("voice"), part("sounds"))):
         return []
-    return [name for name in LANGUAGES if os.path.isdir(part(name))]
+    return [name for name in LANGUAGES + OLD if os.path.isdir(part(name))]
 
 
 def chosen():
@@ -159,7 +160,21 @@ def engine():
     return sherpa_onnx
 
 
-def _fetch(url, digest, to):
+def offered():
+    """True if the user has been offered hearing before. Remembers that they now have."""
+    path = os.path.join(os.path.dirname(folder()), "offered")
+    if os.path.exists(path):
+        return True
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "w"):
+            pass
+    except OSError:
+        pass
+    return False
+
+
+def _fetch(url, digest, to, progress=lambda done: None):
     """Download to a file and check its fingerprint."""
     seen = hashlib.sha256()
     try:
@@ -170,6 +185,7 @@ def _fetch(url, digest, to):
                     break
                 seen.update(block)
                 out.write(block)
+                progress(len(block))
     except OSError as error:
         raise HearingError(f"The download from {url.split('/')[2]} failed ({error}).") from error
     if seen.hexdigest() != digest:
@@ -199,21 +215,33 @@ def _put(source, name):
     os.replace(source, target)
 
 
-def install(language, say=print):
+def install(language, say=print, progress=lambda percent: None):
     """Fetch whatever is missing. Safe to run again after a failure."""
+    done = [0, -1]
+
+    def count(size):
+        done[0] += size
+        percent = min(99, done[0] // (DOWNLOAD_MB[language] * 10000))
+        if percent != done[1]:
+            done[1] = percent
+            progress(percent)
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
     wheels = [ENGINE.get((abi, arch)) for abi in ("core", _abi())]
     if not all(wheels) or platform.libc_ver()[0] != "glibc":
         raise HearingError(f"There is no speech engine for Python {platform.python_version()} on {arch} "
                            f"({platform.libc_ver()[0] or 'this C library'}). Watching without sound still works.")
     os.makedirs(folder(), mode=0o700, exist_ok=True)
+    for name in os.listdir(folder()):       # left by a download that was cut off, by a crash for example
+        old = os.path.join(folder(), name)
+        if name.startswith("new-") and time.time() - os.path.getmtime(old) > 86400:
+            shutil.rmtree(old, ignore_errors=True)
     with tempfile.TemporaryDirectory(dir=folder(), prefix="new-") as work:
         if not os.path.isdir(_engine_dir()):
             say("Getting the speech engine...")
             made = os.path.join(work, "engine")
             for number, (path, digest) in enumerate(wheels):
                 file = os.path.join(work, f"{number}.whl")
-                _fetch(PYPI + path, digest, file)
+                _fetch(PYPI + path, digest, file, count)
                 with zipfile.ZipFile(file) as wheel:
                     wheel.extractall(made)
             _put(made, os.path.basename(_engine_dir()))
@@ -223,7 +251,7 @@ def install(language, say=print):
             path, digest, wanted = PARTS[name]
             say(f"Getting the {'speech' if name in LANGUAGES else name} model...")
             made, file = os.path.join(work, name), os.path.join(work, "download")
-            _fetch(MODELS + path, digest, file)
+            _fetch(MODELS + path, digest, file, count)
             if wanted:
                 _unpack(file, wanted, made)
             else:
@@ -234,6 +262,8 @@ def install(language, say=print):
         file.write(language)
     with open(os.path.join(folder(), "python"), "w") as file:
         file.write(sys.executable)
+    for name in OLD:
+        shutil.rmtree(part(name), ignore_errors=True)
 
 
 def remove():

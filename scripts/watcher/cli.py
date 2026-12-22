@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -54,19 +55,38 @@ def python_for_portal():
     return None
 
 
+def sizes():
+    return (f"hearing install european (English and 24 other European languages, {hearing.DOWNLOAD_MB['european']} MB) "
+            f"or hearing install world (about 99 languages, less exact, {hearing.DOWNLOAD_MB['world']} MB)")
+
+
 def needs_hearing():
-    print("NEEDS SETUP: hearing is not installed, so nothing was changed. Ask the user first. "
-          f"English only is a {hearing.DOWNLOAD_MB['english']} MB download (hearing install english); "
-          f"other languages, or a mix, is {hearing.DOWNLOAD_MB['any']} MB (hearing install any).")
-    return 1
+    print(f"NEEDS SETUP: hearing needs a one-time download, so sound stays off for now. Watching goes on. "
+          f"Ask the user first, then run: {sizes()}.")
+    return 0
+
+
+def about_hearing(wanted):
+    """What Claude should know about sound right after the box is drawn."""
+    have = hearing.chosen()
+    if have:
+        text = "Sound is on." if wanted else "Sound is set up and off."
+        if have in hearing.OLD:
+            text += f" It uses an older, less exact speech model. A better one: {sizes()}."
+        return text
+    if wanted:
+        return f"SOUND NEEDS SETUP: it stays off until the user agrees to a one-time download: {sizes()}."
+    if hearing.offered():
+        return "Sound is not set up, and the user knows about it."
+    return f"Sound is not set up, and the user has never been offered it: {sizes()}."
 
 
 def start(args):
     problem = cannot_watch()
     if problem:
         return fail(problem)
-    if args.sound and not hearing.chosen():
-        return needs_hearing()
+    wanted = args.sound
+    args.sound = bool(wanted and hearing.chosen())
     args.every = args.every or EVERY.get(args.mode, 30.0)
     python = sys.executable
     from .sources import is_wayland
@@ -92,9 +112,8 @@ def start(args):
     if reply.get("error"):
         return fail(reply["error"])
     every = f", every {args.every:g}s" if args.mode in EVERY else ""
-    sound = " With sound." if args.sound else ""
-    print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}.{sound} "
-          "Nothing is captured until the events command is attached.")
+    print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
+          f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted)}")
     return 0
 
 
@@ -106,14 +125,14 @@ def run_serve(args):
     return 0
 
 
-def events(_args):
+def events(args):
     """Print one line per event until the watcher ends."""
     sock = runtime.connect()
     if not sock:
         print("ended: nothing is being watched", flush=True)
         return 0
     sock.settimeout(None)
-    sock.sendall(b'{"do": "events"}\n')
+    sock.sendall(json.dumps({"do": "events", "looks": args.looks}).encode() + b"\n")
     ended = False
     with sock, sock.makefile("r", encoding="utf-8") as lines:
         try:
@@ -135,9 +154,28 @@ def run_listen(_args):
     return listen(hearing.chosen())
 
 
+def run_fetch(args):
+    # Stopping ends this too. Leave the usual way, so the half download is cleared.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        hearing.install(args.language, say=lambda text: None,
+                        progress=lambda percent: hearing.report("progress", percent=percent))
+        hearing.report("done")
+    except (hearing.HearingError, OSError) as error:
+        hearing.report("failed", why=str(error))
+    return 0
+
+
+def run_tools(_args):
+    from .tools import serve as serve_tools
+    return serve_tools()
+
+
 def run_hearing(args):
     if args.what == "remove":
         print("Removed." if hearing.remove() else "It was not installed.")
+    elif args.what == "install" and runtime.ask(do="status"):
+        return show(runtime.ask(do="install", language=args.language))
     elif args.what == "install":
         try:
             hearing.install(args.language, say=lambda text: print(text, flush=True))
@@ -147,8 +185,8 @@ def run_hearing(args):
         print("INSTALLED: hearing is ready.")
     else:
         now = hearing.chosen()
-        print({None: "Hearing is not installed.", "english": "Hearing is ready, for English.",
-               "any": "Hearing is ready, for any language."}[now])
+        print({None: "Hearing is not installed.", "european": "Hearing is ready, for European languages.",
+               "world": "Hearing is ready, for most languages."}.get(now, "Hearing is ready, with an older model."))
     return 0
 
 
@@ -171,7 +209,9 @@ def show(reply):
     if not reply.get("ok"):
         print(reply.get("error", "That did not work."))
         return 1
-    if "text" in reply:
+    if "done" in reply:
+        print(reply["done"])
+    elif "text" in reply:
         print(reply["text"])
     elif "state" in reply:
         every = f" every {reply['every']:g}s" if reply["mode"] in EVERY else ""
@@ -200,7 +240,7 @@ def main(argv=None):
     p.set_defaults(run=change)
     p = sub.add_parser("hearing", help="the optional speech engine")
     p.add_argument("what", nargs="?", choices=("status", "install", "remove"), default="status")
-    p.add_argument("language", nargs="?", choices=hearing.LANGUAGES, default="english")
+    p.add_argument("language", nargs="?", choices=hearing.LANGUAGES, default="european")
     p.set_defaults(run=run_hearing)
     for name, text in (("stop", "stop watching and delete frames"), ("pause", "stop looking for now"),
                        ("resume", "look again"), ("status", "say what is going on"),
@@ -208,7 +248,11 @@ def main(argv=None):
         p = sub.add_parser(name, help=text)
         p.set_defaults(run=lambda a, name=name: show(runtime.ask(timeout=15, do=name)))
     p = sub.add_parser("events", help="stream events (run under the Monitor tool)")
+    p.add_argument("--looks", action="store_true", help="send every look here, without a helper")
     p.set_defaults(run=events)
+    p = sub.add_parser("brief", help="tell the helper what the user wants now")
+    p.add_argument("text")
+    p.set_defaults(run=lambda a: show(runtime.ask(do="brief", text=a.text)))
     p = sub.add_parser("_serve")
     p.add_argument("mode")
     p.add_argument("every", type=float)
@@ -217,6 +261,11 @@ def main(argv=None):
     p.set_defaults(run=run_serve)
     p = sub.add_parser("_listen")
     p.set_defaults(run=run_listen)
+    p = sub.add_parser("_fetch")
+    p.add_argument("language", choices=hearing.LANGUAGES)
+    p.set_defaults(run=run_fetch)
+    p = sub.add_parser("_tools")
+    p.set_defaults(run=run_tools)
     args = parser.parse_args(argv)
     try:
         return args.run(args)

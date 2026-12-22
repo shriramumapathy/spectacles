@@ -1,7 +1,15 @@
-"""The watcher process: owns the box, takes the frames, talks to Claude."""
+"""The watcher process: owns the box, takes the frames, talks to Claude.
 
+Normally two parties are connected. The main conversation listens for remarks
+on one line. A helper agent asks for the next thing worth seeing, over and over,
+and hands back a remark when it has one. In direct mode there is no helper, and
+the main conversation gets every look itself.
+"""
+
+import difflib
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -9,17 +17,21 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 
-from . import SLUG, hearing, png, runtime, ui
+from . import SLUG, film, hearing, png, runtime, snap, ui
 from .detect import Detector, describe
 from .film import Reel
+from .repeats import Memory
 from .sources import Cancelled, SourceError, open_source
 from .xlib import Cairo, Display, Missing
 
 TICK = 0.4
 KEEP_FRAMES = 12
 LONELY = 300        # seconds without Claude before the watcher gives up
-UNSEEN = 60         # seconds before sending another frame if the last went unopened
+UNSEEN = 60         # direct mode: seconds before sending another frame if the last went unopened
+GONE = 90           # seconds a helper may think before it counts as gone
+PATIENCE = 1200     # seconds a helper waits before it is told there is nothing new
 ZOOM_EDGE = 1500    # longer boxes also get a close-up of what changed
 
 # settle: calm needed before a look. gap: least time between looks.
@@ -31,28 +43,61 @@ MODES = {
     "video": {"settle": 0.0, "gap": 0.0, "busy": 0.0},
 }
 EVERY = {"interval": 30.0, "video": 15.0}
+STRIP_EVERY = {"quiet": 20.0, "narrate": 15.0}  # when motion turns another mode into film
+URGENT = 6.0            # seconds per strip just after the user asked for something
+URGENT_FOR = 60.0
 HEARD_EVERY = 15        # seconds between batches of speech when there is no picture to go with it
 LINE = 380              # longest line sent to the chat
+REMARK = 700            # longest remark
+
+# Film is motion over a good part of the box, most of the time.
+MOTION_SHARE, MOTION_SPAN, MOTION_ON, MOTION_OFF = 0.12, 8.0, 0.6, 0.15
 
 
 class Watcher:
     def __init__(self, mode, every, sound=False):
         self.mode, self.every, self.sound = mode, every, sound
-        self.ears = None            # the listening process, only while Claude may hear
-        self.ears_buffer = b""
-        self.heard = []             # (time, words)
-        self.noises = []            # names, in order, once each
-        self.last_heard = 0.0
         self.running, self.paused = True, False
         self.looks = 0
         self.frame = self.source = self.server = None
-        self.listener = None
-        self.lonely_since = time.monotonic()
-        self.unseen = None          # (look number, time sent)
-        self.last_interval = None
         self.reason = "stopped"
         self.clients = []
         self.kept = []
+        # who is connected
+        self.listener = None            # the main conversation
+        self.direct = False             # the main conversation gets the looks itself
+        self.helper = None              # a helper waiting for something to see
+        self.helper_since = 0.0
+        self.helper_left = None         # when the helper last went off to think
+        self.helper_due = None          # when to ask the main conversation for a helper
+        self.owner = None               # the session that is watching
+        self.lonely_since = time.monotonic()
+        self.unsaid = []                # remarks made while nobody was listening
+        # pictures
+        self.unseen = None              # direct mode: (look number, time sent)
+        self.last_sent = None
+        self.steady = None
+        self.rolling = False            # the box holds film
+        self.motion = deque()
+        self.memory = Memory()
+        self.loop_told = False
+        self.urgent = 0.0
+        # following a window
+        self.kind, self.target, self.target_rect = "drag", None, None
+        self.away = False
+        self.search, self.lost, self.misses, self.checked = None, None, 0, 0.0
+        # sound
+        self.ears = None                # the listening process, only while Claude may hear
+        self.ears_buffer = b""
+        self.heard = []                 # (time, words, said before)
+        self.noises = []                # names, in order, once each
+        self.last_heard = 0.0
+        self.log = deque(maxlen=200)    # (time, words), for answering questions
+        self.setup, self.setup_buffer = None, b""
+        # words
+        self.briefs = []                # messages for the helper
+        self.remarks = deque(maxlen=30)
+        self.awaiting = False           # a question typed on the frame has no answer yet
 
     # setup
 
@@ -61,15 +106,17 @@ class Watcher:
         self.display = Display(on_lost=self._display_lost)
         self.cairo = Cairo()
         self.source = open_source(self.display)
-        still = self.source.still()
-        monitor = self.source.monitor
-        picked = ui.Picker(self.display, self.cairo, still, monitor).run(cancelled=self.source.closed)
+        still, video = self._spot_video()
+        picker = ui.Picker(self.display, self.cairo, still, self.source.monitor, video)
+        picked = picker.run(cancelled=self.source.closed)
         if not picked:
             raise Cancelled()
         self.box, bounds = picked
+        self.kind = picker.kind
         self.width, self.height = self.source.choose(self.box, bounds)
         if min(self.width, self.height) < 1:
             raise SourceError("That box is empty.")
+        self._pick_target()
         # One box at a time: a new one replaces the old.
         if runtime.ask(do="stop", reason="replaced by a new box"):
             for _ in range(50):
@@ -84,12 +131,137 @@ class Watcher:
         self.server.bind(path)
         os.chmod(path, 0o600)
         self.server.listen(8)
-        self.frame = ui.Frame(self.display, self.cairo, self.box, self.mode, self.sound)
-        self.detector = self._detector()
-        self.reel = Reel(self.cairo, self.width, self.height)
+        self.frame = ui.Frame(self.display, self.cairo, self.box, self.mode, self.sound,
+                              managed=self.source.monitor is not None)
+        self._fit()
 
-    def _detector(self):
-        return Detector(self.width, self.height, **MODES[self.mode])
+    def _spot_video(self):
+        """A still for the picker, and where a video seems to be playing."""
+        stills = []
+        for number in range(4):
+            if number:
+                time.sleep(0.22)
+            raw, width, height = self.source.still()
+            stills.append(raw)
+        try:
+            whole = any(rect == (0, 0, width, height) for _win, rect in self.display.windows()[:1])
+            video = snap.find(stills, width, height, whole)
+        except (IndexError, ValueError):
+            video = None
+        return (stills[-1], width, height), video
+
+    def _fit(self):
+        """Fresh change detection for a new size."""
+        self.detector = Detector(self.width, self.height, **MODES[self.mode])
+        self.reel = Reel(self.cairo, self.width, self.height)
+        self.steady = None
+
+    # following the window the box belongs to
+
+    def _pick_target(self):
+        if self.source.monitor is not None or self.kind not in ("window", "video"):
+            return
+        x, y, w, h = self.box
+        found = self._on_top(x + w // 2, y + h // 2)
+        if found:
+            self.target, self.target_rect = found
+
+    def _on_top(self, x, y):
+        for win, rect in self.display.windows():
+            if rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
+                return win, rect
+        return None
+
+    def _follow(self, now):
+        """Keep the box on its window. Returns False while there is nothing safe to see."""
+        if not self.target:
+            return True
+        if not self.display.attributes(self.target):
+            self.stop("the window was closed")
+            return False
+        old, rect = self.target_rect, self.display.rect(self.target)
+        if rect and rect != old:
+            self.target_rect = rect
+            if rect[2:] == old[2:]:
+                self._move((self.box[0] + rect[0] - old[0], self.box[1] + rect[1] - old[1]) + self.box[2:])
+            elif self.kind == "window":
+                self._move(rect)
+            else:
+                self.lost, self.search = now, []        # the player has a new size
+        x, y, w, h = self.box
+        top = self._on_top(x + w // 2, y + h // 2)
+        self._set_away(not top or top[0] != self.target)
+        if self.away:
+            return False
+        if self.kind == "video":
+            self._keep_video(now)
+        return self.lost is None
+
+    def _keep_video(self, now):
+        """Find the player again after it moved inside its window."""
+        area = ui.clamp(self.target_rect, (0, 0) + self.display.size())
+        if self.search is None:
+            if now - self.checked < 3:
+                return
+            self.checked = now
+            raw = self._window_pixels(area)
+            box = (self.box[0] - area[0], self.box[1] - area[1]) + self.box[2:]
+            whole = box == (0, 0) + area[2:]
+            if raw is None or whole or snap.still_there(raw, area[2], area[3], box):
+                self.misses = 0
+                return
+            self.misses += 1
+            if self.misses < 2:
+                return
+            self.search = []
+        raw = self._window_pixels(area)
+        if raw is None or (self.search and len(raw) != len(self.search[0])):
+            self.search = []
+            return
+        self.search.append(raw)
+        if len(self.search) < 4:
+            return
+        filled = any(area == m for m in self.display.monitors())
+        found = snap.find(self.search, area[2], area[3], whole=filled)
+        if found:
+            self.lost, self.search, self.misses = None, None, 0
+            self._move((found[0] + area[0], found[1] + area[1]) + found[2:])
+        elif self.lost is None:
+            self.search, self.misses, self.checked = None, 0, now + 10      # a dark scene, most likely
+        else:
+            self.search = []
+            if now - self.lost > 8:
+                self.lost = now
+                self.frame.say("I lost sight of the video. Press play, or run /spectacles:on to choose again.")
+
+    def _window_pixels(self, area):
+        """The window without our frame on it, in memory only."""
+        raw = self.source.look_at(area)
+        ax, ay, w, h = area
+        if raw is None or len(raw) != w * h * 4:
+            return None
+        rects = [(x - ax, y - ay, rw, rh) for x, y, rw, rh in self.frame.shown()]
+        return snap.paint_out(raw, w, h, rects, (self.box[0] - ax, self.box[1] - ay) + self.box[2:])
+
+    def _move(self, box):
+        box = ui.clamp(box, (0, 0) + self.display.size())
+        if box == self.box:
+            return
+        if min(box[2:]) < ui.MIN_SIDE:
+            self._set_away(True)
+            return
+        resized = box[2:] != self.box[2:]
+        self.box = box
+        self.width, self.height = self.source.choose(box, None)
+        self.frame.place(box)
+        self.steady = None
+        if resized:
+            self._fit()
+
+    def _set_away(self, away):
+        if away != self.away:
+            self.away = away
+            self._show()
 
     # main loop
 
@@ -102,19 +274,17 @@ class Watcher:
             if now >= next_tick:
                 next_tick = now + TICK
                 self._tick(now)
-            fds = [self.display.fd, self.server] + self.clients + ([self.listener] if self.listener else [])
-            if self.ears:
-                fds.append(self.ears.stdout)
+            fds = [self.display.fd, self.server] + self.clients
+            fds += [f for f in (self.listener, self.helper, self.ears and self.ears.stdout,
+                                self.setup and self.setup.stdout) if f]
             ready, _, _ = select.select(fds, [], [], max(0.0, next_tick - time.monotonic()))
             for event in self.display.events():
-                action = self.frame.handle(event)
-                if action == "stop":
-                    self.stop("stopped by the user, on the frame")
-                elif action == "toggle":
-                    self._pause(not self.paused, "by the user, on the frame")
+                self._act(self.frame.handle(event))
             for sock in ready:
                 if self.ears and sock is self.ears.stdout:
                     self._listen()
+                elif self.setup and sock is self.setup.stdout:
+                    self._progress()
                 elif sock is self.server:
                     client, _ = self.server.accept()
                     client.settimeout(2)
@@ -122,9 +292,20 @@ class Watcher:
                 elif sock is self.listener:
                     if not self._alive(sock):
                         self._lose_listener()
+                elif sock is self.helper:
+                    if not self._alive(sock):
+                        self._lose_helper()
                 elif sock in self.clients:
                     self.clients.remove(sock)
                     self._serve(sock)
+
+    def _act(self, action):
+        if action == "stop":
+            self.stop("stopped by the user, on the frame")
+        elif action == "toggle":
+            self._pause(not self.paused, "by the user, on the frame")
+        elif action:
+            self._asked(action[1])
 
     def _tick(self, now):
         self.frame.keep_on_top(now)
@@ -134,51 +315,104 @@ class Watcher:
             if now - self.lonely_since > LONELY:
                 self.stop("Claude stopped listening")
             return
+        self._mind_helper(now)
+        if not self.running or not self._watching():
+            return
+        if self.helper and self.briefs and self.paused:
+            return self._hand(now, [])
         if self.paused:
             return
-        raw = self._grab()
-        if raw is None:
+        if not self._follow(now):
+            if self.away and self._free(now) and now - self.last_heard >= HEARD_EVERY:
+                self._hand_heard(now)
             return
-        if self.mode == "video":
-            return self._film(now, raw)
-        if now - self.last_heard >= HEARD_EVERY:
-            self._tell_heard(now)
-        self.detector.feed(now, raw)
-        if self.unseen and now - self.unseen[1] < UNSEEN:
+        got = self._grab()
+        if got is None:
             return
+        raw, steady = got
+        if self.mode != "video":
+            self.detector.feed(now, steady)
+            self._notice_motion(now)
+        if self.mode == "video" or self.rolling:
+            at = time.time()
+            self.reel.add(at, raw, steady)
+            self.memory.see(at, self.reel.shots[-1][1])
+            if self._free(now):
+                self._film(now, raw)
+        elif self._free(now):
+            self._stills(now, raw)
+
+    def _notice_motion(self, now):
+        """Film gets strips of stills, whatever the mode."""
+        if self.kind == "video":        # the user picked a player, so it is film even when paused
+            self.rolling = True
+            return
+        self.motion.append((now, self.detector.share >= MOTION_SHARE))
+        while self.motion[0][0] < now - MOTION_SPAN:
+            self.motion.popleft()
+        if now - self.motion[0][0] < MOTION_SPAN * 0.8:
+            return
+        moving = sum(m for _, m in self.motion) / len(self.motion)
+        if not self.rolling and moving >= MOTION_ON:
+            self.rolling = True
+            self.reel.drop()
+            self.reel.last = None
+        elif self.rolling and moving <= MOTION_OFF:
+            self.rolling = False
+
+    def _free(self, now):
+        """Is Claude ready for something new?"""
+        if self.direct:
+            return not self.unseen or now - self.unseen[1] >= UNSEEN
+        return self.helper is not None
+
+    def _period(self, now):
+        period = self.every if self.mode in EVERY else STRIP_EVERY[self.mode]
+        return min(period, URGENT) if now < self.urgent else period
+
+    def _stills(self, now, raw):
+        """Something that mostly holds still: look when it changes."""
         if self.mode == "interval":
-            if self.last_interval is None or now - self.last_interval >= self.every:
-                self.last_interval = now
+            if self.last_sent is None or now - self.last_sent >= self.every or self.briefs:
                 if self.looks and not self.detector.differs():
-                    self._say(f"look skipped ({self._clock()}): the box is exactly as it was at look {self.looks}")
+                    self.last_sent = now
+                    self._hand(now, [f"look skipped ({self._clock()}): the box is exactly as it was at "
+                                     f"look {self.looks}"])
                 else:
                     self._look(now, raw)
-        elif self.detector.ready(now):
+        elif self.briefs or self.detector.ready(now):
             self._look(now, raw)
+        elif self.heard and now - self.last_heard >= HEARD_EVERY:
+            self._hand_heard(now)
+        elif self.helper and now - self.helper_since > PATIENCE:
+            self._hand(now, ["Nothing new so far. Keep going."])
 
     def _film(self, now, raw):
-        """Video: gather stills, then hand over a strip with what was said."""
-        self.detector.prev = None
-        self.reel.add(time.time(), raw)
-        if self.last_interval is None:
-            self.last_interval = now
-            return self._strip(now, raw)
-        if now - self.last_interval < self.every or (self.unseen and now - self.unseen[1] < UNSEEN):
-            return
-        self.last_interval = now
-        if self.reel.moved():
-            self._strip(now, raw)
-        else:
-            self.reel.shots.clear()     # paused, or a still picture
-            self._tell_heard(now)
-
-    def _strip(self, now, raw):
+        """Film: hand over a strip of stills with what was said."""
         first = self.reel.last is None
-        times, pixels, width, height = self.reel.cut(raw)
+        if not first and not self.briefs and now - self.last_sent < self._period(now):
+            return
+        if not first and not self.briefs and not self.reel.moved():
+            self.reel.shots.clear()     # paused, or a still picture
+            self.last_sent = now
+            return self._hand_heard(now)
+        shots = film.choose(self.reel.shots)
+        if not self.briefs and self.memory.looped(shots):
+            self.reel.drop()
+            self.last_sent = now
+            lines = self._heard_lines(now, fresh_only=True)
+            if lines or not self.loop_told:
+                self.loop_told = True
+                self._hand(now, lines + ["The video has looped. Repeats are left out until something new comes."])
+            return
+        self.loop_told = False
+        times, pixels, width, height = self.reel.cut(raw, shots)
         self.looks += 1
+        self.last_sent = now
+        if self.mode != "video":
+            self.detector.take(now)
         path = self._save(f"{self.looks:04d}.png", pixels, width, height)
         self._prune()
-        self.unseen = (self.looks, now)
         self.frame.update(looks=self.looks)
         if first:
             what = "first look at the video"
@@ -187,90 +421,35 @@ class Watcher:
         else:
             stamps = ", ".join(self._clock(t)[3:] for t in times)
             what = f"video, {len(times)} stills in reading order, taken at {stamps} (minutes:seconds)"
-        self._tell_heard(now)
-        self._say(f"look {self.looks} ({self._clock()}): {what}. Read {path}")
-
-    # hearing
-
-    def _tune(self):
-        """Run the listening process exactly when Claude may hear."""
-        want = bool(self.sound and self.listener and not self.paused and self.running)
-        if want and not self.ears:
-            self.ears_buffer = b""
-            self.ears = subprocess.Popen(
-                [hearing.python() or sys.executable, os.path.abspath(sys.argv[0]), "_listen"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            os.set_blocking(self.ears.stdout.fileno(), False)
-        elif not want and self.ears:
-            self.ears.kill()
-            self.ears.wait()
-            self.ears.stdin.close()
-            self.ears.stdout.close()
-            self.ears = None
-
-    def _listen(self):
-        data = self.ears.stdout.read(65536)
-        if data is None:
-            return
-        if not data:
-            return self._deaf("the listening process quit")
-        self.ears_buffer += data
-        *lines, self.ears_buffer = self.ears_buffer.split(b"\n")
-        for line in lines:
-            try:
-                note = json.loads(line)
-            except ValueError:
-                continue
-            kind = note.get("kind")
-            if kind == "said":
-                self.heard.append((note["at"], note["text"]))
-            elif kind == "sounds":
-                self.noises += [n for n in note["names"] if n not in self.noises]
-            elif kind == "skipped":
-                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)"))
-            elif kind == "failed":
-                return self._deaf(note.get("why", "unknown reason"))
-
-    def _deaf(self, why):
-        self.sound = False
-        self._tune()
-        self.frame.set_sound(False)
-        self._say(f"hearing stopped: {why} Watching goes on without sound.")
-
-    def _tell_heard(self, now):
-        """Send what was said since last time, in lines short enough to arrive whole."""
-        self.last_heard = now
-        heard, self.heard = self.heard, []
-        noises, self.noises = self.noises, []
-        line = ""
-        for at, words in heard:
-            piece = f"{self._clock(at)[3:]} \u201c{words}\u201d"
-            if line and len(line) + len(piece) > LINE:
-                self._say(f"heard: {line}")
-                line = ""
-            line += (" " if line else "") + piece
-        if line:
-            self._say(f"heard: {line}")
-        if noises:
-            self._say(f"sounds: {', '.join(noises[:6])}")
-
-    def _grab(self):
-        raw = self.source.grab()
-        hidden = self.frame.covered(exact=self.mode == "video")
-        if raw is None or not hidden:
-            return raw
-        # Blank our own controls so Claude never comments on them.
-        fx, fy = self.width / self.box[2], self.height / self.box[3]
-        x, y, w, h = ui.clamp((round(hidden[0] * fx), round(hidden[1] * fy),
-                               round(hidden[2] * fx) + 1, round(hidden[3] * fy) + 1),
-                              (0, 0, self.width, self.height))
-        out = bytearray(raw)
-        for row in range(y, y + h):
-            start = (row * self.width + x) * 4
-            out[start:start + w * 4] = bytes(w * 4)
-        return bytes(out)
+        self._hand(now, self._heard_lines(now) + [f"look {self.looks} ({self._clock()}): {what}"], [path])
 
     # looks
+
+    def _grab(self):
+        """The box as (picture, steady). Our own windows are black in the picture, so
+        Claude never comments on them. In steady, which is only used to notice change,
+        they show what was there before, so they never look like news."""
+        raw = self.source.grab()
+        if raw is None or len(raw) != self.width * self.height * 4:
+            return None
+        hidden = self.frame.covered()
+        if not hidden:
+            self.steady = raw
+            return raw, raw
+        fx, fy = self.width / self.box[2], self.height / self.box[3]
+        out, steady = bytearray(raw), bytearray(raw)
+        old = self.steady
+        for part in hidden:
+            x, y, w, h = ui.clamp((round(part[0] * fx), round(part[1] * fy),
+                                   round(part[2] * fx) + 1, round(part[3] * fy) + 1),
+                                  (0, 0, self.width, self.height))
+            for row in range(y, y + h):
+                a = (row * self.width + x) * 4
+                b = a + w * 4
+                out[a:b] = bytes(w * 4)
+                steady[a:b] = old[a:b] if old else bytes(w * 4)
+        self.steady = bytes(steady)
+        return bytes(out), self.steady
 
     @staticmethod
     def _clock(at=None):
@@ -280,29 +459,9 @@ class Watcher:
         path = os.path.join(runtime.frames(), name)
         with open(path, "wb") as file:
             file.write(png.encode(raw, width, height))
-        self.kept.append(path)
+        if path not in self.kept:
+            self.kept.append(path)
         return path
-
-    def _look(self, now, raw, asked=False):
-        first = self.detector.last_sent is None
-        change = self.detector.take(now)
-        self.looks += 1
-        path = self._save(f"{self.looks:04d}.png", raw, self.width, self.height)
-        what = "first look" if first else describe(change, self.width, self.height)
-        text = f"look {self.looks} ({self._clock()}): {what}. Read {path}"
-        if change and max(self.width, self.height) > ZOOM_EDGE:
-            x, y, w, h = change.box
-            if w * h <= self.width * self.height / 4:
-                pad = 48
-                box = ui.clamp((x - pad, y - pad, w + 2 * pad, h + 2 * pad), (0, 0, self.width, self.height))
-                zoom = self._save(f"{self.looks:04d}-close.png", png.crop(raw, self.width, box), box[2], box[3])
-                text += f" or, for just the changed part at full detail, {zoom}"
-        self._prune()
-        self.unseen = None if asked else (self.looks, now)
-        self.frame.update(looks=self.looks)
-        if not asked:
-            self._say(text)
-        return text
 
     def _prune(self):
         while len(self.kept) > KEEP_FRAMES:
@@ -310,9 +469,108 @@ class Watcher:
             if os.path.exists(old):
                 os.unlink(old)
 
-    # talking to Claude
+    def _look(self, now, raw):
+        first = self.detector.last_sent is None
+        change = self.detector.take(now)
+        self.looks += 1
+        self.last_sent = now
+        paths = [self._save(f"{self.looks:04d}.png", raw, self.width, self.height)]
+        what = "first look" if first else describe(change, self.width, self.height)
+        if change and max(self.width, self.height) > ZOOM_EDGE:
+            x, y, w, h = change.box
+            if w * h <= self.width * self.height / 4:
+                pad = 48
+                box = ui.clamp((x - pad, y - pad, w + 2 * pad, h + 2 * pad), (0, 0, self.width, self.height))
+                paths.append(self._save(f"{self.looks:04d}-close.png", png.crop(raw, self.width, box),
+                                        box[2], box[3]))
+        self._prune()
+        self.frame.update(looks=self.looks)
+        self._hand(now, self._heard_lines(now) + [f"look {self.looks} ({self._clock()}): {what}"], paths)
+
+    def _snapshot(self):
+        """A picture of this moment for answering the user. It does not count as a look."""
+        if self.paused or self.away or self.lost or not self._watching():
+            return None
+        got = self._grab()
+        return got and self._save(f"{self.looks:04d}-now.png", got[0], self.width, self.height)
+
+    # handing things to whoever is watching
+
+    def _hand(self, now, lines, pictures=()):
+        briefs, self.briefs = self.briefs, []
+        lines = [f"from the user: {b}" for b in briefs] + list(lines)
+        if self.direct:
+            if pictures:
+                self.unseen = (self.looks, now)
+                lines[-1] += f". Read {pictures[0]}"
+                if len(pictures) > 1:
+                    lines[-1] += f" or, for just the changed part at full detail, {pictures[1]}"
+            for line in lines:
+                self._say(line)
+            return
+        helper, self.helper, self.helper_left = self.helper, None, now
+        try:
+            helper.sendall(json.dumps({"ok": True, "lines": lines, "pictures": list(pictures)}).encode() + b"\n")
+        except OSError:
+            pass
+        helper.close()
+
+    def _hand_heard(self, now):
+        lines = self._heard_lines(now, fresh_only=True)
+        if lines or self.briefs:
+            self._hand(now, lines)
+
+    def _heard_lines(self, now, fresh_only=False):
+        """What was said since last time, in lines short enough to arrive whole."""
+        self.last_heard = now
+        heard, self.heard = self.heard, []
+        noises, self.noises = self.noises, []
+        lines, line = [], ""
+        for at, words, before in heard:
+            if before and fresh_only:
+                continue
+            piece = f"{self._clock(at)[3:]} \u201c{words}\u201d"
+            if line and len(line) + len(piece) > LINE:
+                lines.append(f"heard: {line}")
+                line = ""
+            line += (" " if line else "") + piece
+        if line:
+            lines.append(f"heard: {line}")
+        if noises and (lines or not fresh_only):
+            lines.append(f"sounds: {', '.join(noises[:6])}")
+        return lines
+
+    # who is connected
+
+    def _watching(self):
+        """Is someone there to look at the pictures?"""
+        return bool(self.listener and (self.direct or self.helper or self.helper_left is not None))
+
+    def _mind_helper(self, now):
+        if self.direct or self.helper:
+            return
+        if self.helper_left is not None and now - self.helper_left > GONE:
+            self._lose_helper()
+        elif self.helper_due and now > self.helper_due:
+            self.helper_due = now + 300
+            self._say("helper missing: nobody is watching. Start the watcher agent again")
+
+    def _lose_helper(self):
+        if self.helper:
+            self.helper.close()
+        self.helper = self.helper_left = None
+        self.helper_due = time.monotonic() + 3
+        self._show()
+
+    def _lose_listener(self):
+        if self.listener:
+            self.listener.close()
+        self.listener = None
+        self.lonely_since = time.monotonic()
+        self._show()
 
     def _say(self, text):
+        """One line to the main conversation."""
         if not self.listener:
             return False
         try:
@@ -329,18 +587,65 @@ class Watcher:
         except OSError:
             return False
 
-    def _lose_listener(self):
-        if self.listener:
-            self.listener.close()
-        self.listener = None
-        self.lonely_since = time.monotonic()
-        self._show()
+    def _remark(self, text):
+        """The helper has something to say."""
+        text = " ".join(text.split())[:REMARK]
+        if not text:
+            return
+        self.remarks.append((time.time(), text))
+        self.frame.say(text)
+        line = f"remark ({self._clock()}): {text}"
+        if not self._say(line):
+            self.unsaid = (self.unsaid + [line])[-5:]
+
+    def _asked(self, question):
+        """The user typed on the frame."""
+        lines = [f"asked on the frame: \u201c{question}\u201d"] + self._context()
+        if self.listener and all(self._say(line) for line in lines):
+            self.awaiting = True
+            self.frame.say("Asking Claude…", 60)
+        else:
+            self.frame.say("Claude isn't listening right now. Ask in the chat.")
+
+    def _reply(self, text):
+        """Claude finished a turn. If the user asked on the frame, show the answer there."""
+        text = re.sub(r"[*_`#>]+", "", " ".join(text.split()))
+        relayed = any(difflib.SequenceMatcher(None, text[:200], r[:200]).ratio() > 0.6
+                      for _, r in list(self.remarks)[-3:])
+        if self.awaiting and text and not relayed:
+            self.awaiting = False
+            self.frame.say(text)
+
+    def _context(self):
+        """What someone answering the user right now should know."""
+        if self.paused:
+            return ["Watching is paused, so there is no fresh picture."]
+        lines = []
+        path = self._snapshot()
+        if path:
+            lines.append(f"The box right now: {path}")
+        since = time.time() - 90
+        said, size = [], 0
+        for at, words in reversed(self.log):
+            size += len(words) + 10
+            if at < since or size > 1800:
+                break
+            said.append(f"{self._clock(at)[3:]} \u201c{words}\u201d")
+        if said:
+            lines.append("Heard in the last minute or so: " + " ".join(reversed(said)))
+        elif not self.sound:
+            lines.append("Sound is off, so nothing was heard.")
+        # They may be replaying something on purpose, so nothing counts as a repeat any more.
+        self.memory.forget()
+        self.loop_told = False
+        return lines
 
     def _show(self):
-        state = ui.Frame.PAUSED if self.paused else ui.Frame.LIVE if self.listener else ui.Frame.WAITING
+        state = (ui.Frame.PAUSED if self.paused else ui.Frame.WAITING if not self._watching()
+                 else ui.Frame.AWAY if self.away else ui.Frame.LIVE)
         self.frame.set_sound(self.sound)
         self.frame.update(state=state, mode=self.mode)
-        if state != ui.Frame.LIVE:
+        if state in (ui.Frame.PAUSED, ui.Frame.WAITING):
             self.heard, self.noises, self.reel.shots = [], [], []
         self._tune()
 
@@ -348,17 +653,110 @@ class Watcher:
         if paused != self.paused:
             self.paused = paused
             self._show()
-            self._say(f"{'paused' if paused else 'resumed'} {who}")
+            if self.direct:
+                self._say(f"{'paused' if paused else 'resumed'} {who}")
 
     def stop(self, reason):
         self.running = False
         self.reason = reason
 
+    # hearing
+
+    def _child(self, command):
+        process = subprocess.Popen([hearing.python() or sys.executable, os.path.abspath(sys.argv[0])] + command,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        os.set_blocking(process.stdout.fileno(), False)
+        return process
+
+    @staticmethod
+    def _end(process):
+        process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+
+    def _tune(self):
+        """Run the listening process exactly when Claude may hear."""
+        want = bool(self.sound and self._watching() and not self.paused and self.running)
+        if want and not self.ears:
+            self.ears_buffer = b""
+            self.ears = self._child(["_listen"])
+        elif not want and self.ears:
+            self._end(self.ears)
+            self.ears = None
+
+    @staticmethod
+    def _notes(process, buffer):
+        """JSON lines from one of our own processes: (notes, rest) or (None, _) at the end."""
+        data = process.stdout.read(65536)
+        if data is None:
+            return [], buffer
+        if not data:
+            return None, b""
+        *lines, rest = (buffer + data).split(b"\n")
+        notes = []
+        for line in lines:
+            try:
+                notes.append(json.loads(line))
+            except ValueError:
+                pass
+        return notes, rest
+
+    def _listen(self):
+        notes, self.ears_buffer = self._notes(self.ears, self.ears_buffer)
+        if notes is None:
+            return self._deaf("the listening process quit.")
+        for note in notes:
+            kind = note.get("kind")
+            if kind == "said":
+                self.log.append((note["at"], note["text"]))
+                self.heard.append((note["at"], note["text"], self.memory.heard_before(note["at"], note["text"])))
+            elif kind == "sounds":
+                self.noises += [n for n in note["names"] if n not in self.noises]
+            elif kind == "skipped":
+                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)", False))
+            elif kind == "failed":
+                return self._deaf(note.get("why", "unknown reason."))
+
+    def _deaf(self, why):
+        self.sound = False
+        self._tune()
+        self.frame.set_sound(False)
+        self._say(f"hearing stopped: {why} Watching goes on without sound.")
+
+    def _install(self, language):
+        """Fetch the speech engine while watching goes on."""
+        if not self.setup:
+            self.setup, self.setup_buffer = self._child(["_fetch", language]), b""
+            self.frame.set_note("Getting sound")
+
+    def _progress(self):
+        notes, self.setup_buffer = self._notes(self.setup, self.setup_buffer)
+        if notes is None:
+            notes = [{"kind": "failed", "why": "The download quit."}]
+        for note in notes:
+            if note.get("kind") == "progress":
+                self.frame.set_note(f"Sound {note['percent']}%")
+                continue
+            self._end(self.setup)
+            self.setup = None
+            self.frame.set_note("")
+            if note.get("kind") == "done":
+                self.sound = True
+                self._show()
+                self._say("hearing ready: sound is set up and on")
+                self.briefs.append("Sound is on now, so you also get what is said.")
+            else:
+                self._say(f"hearing setup failed: {note.get('why')} Watching goes on without sound.")
+            return
+
+    # requests
+
     def _serve(self, sock):
         try:
             data = b""
-            while not data.endswith(b"\n") and len(data) < 4096:
-                part = sock.recv(4096)
+            while not data.endswith(b"\n") and len(data) < 65536:
+                part = sock.recv(65536)
                 if not part:
                     break
                 data += part
@@ -371,46 +769,87 @@ class Watcher:
             sock.close()
 
     def _answer(self, request, sock):
-        do = request.get("do")
+        do, now = request.get("do"), time.monotonic()
         if do == "events":
             old, self.listener = self.listener, sock
             if old:
                 old.close()
+            self.direct = bool(request.get("looks"))
             self.unseen = None
+            if not self.direct and not self._watching():
+                self.helper_due = now + 120
+            unsaid, self.unsaid = self.unsaid, []
+            for line in unsaid:
+                self._say(line)
             self._show()
             return None
+        if do == "next":
+            if self.helper:
+                self.helper.close()
+            self.helper, self.helper_since, self.helper_left, self.helper_due = sock, now, now, None
+            self._remark(request.get("remark") or "")
+            self._show()
+            return None
+        if do == "owner":
+            self.owner = request.get("session")
+            return {"ok": True}
         if do == "seen":
             if self.unseen and request.get("look", 0) >= self.unseen[0]:
                 self.unseen = None
             return {"ok": True}
+        if do == "context":
+            if not self.owner or request.get("session") != self.owner or not self.listener:
+                return {"ok": False}
+            return {"ok": True, "lines": self._context()}
+        if do == "reply":
+            if self.owner and request.get("session") == self.owner:
+                self._reply(request.get("text") or "")
+            return {"ok": True}
+        if do == "brief":
+            if self.direct:
+                return {"ok": False, "error": "There is no helper. You are watching yourself."}
+            self.briefs.append(" ".join((request.get("text") or "").split())[:1500])
+            self.urgent = now + URGENT_FOR
+            self.memory.forget()
+            return {"ok": True, "done": "Passed on to the watcher."}
         if do == "stop":
             self.stop(request.get("reason") or "stopped")
             return {"ok": True, "looks": self.looks}
         if do in ("pause", "resume"):
             self._pause(do == "pause", "from the chat")
             return self._status()
+        if do == "install":
+            self._install(request["language"])
+            return {"ok": True, "done": "Downloading in the background. Watching goes on, and sound turns on by "
+                                        "itself when it is ready."}
         if do == "set":
-            mode = request.get("mode") or self.mode
-            if request.get("sound") is not None:
-                self.sound = bool(request["sound"])
-            if mode in MODES:
-                self.every = request.get("every") or (self.every if mode == self.mode else EVERY.get(mode, self.every))
-                self.last_interval = None
-                if mode != self.mode:
-                    self.mode = mode
-                    for key, value in MODES[mode].items():
-                        setattr(self.detector, key, value)
-                self._show()
-            return self._status()
+            return self._set(request)
         if do == "look":
-            if self.paused:
-                return {"ok": False, "error": "Paused by the user, so there is nothing to see."}
-            raw = self._grab()
-            if raw is None:
-                return {"ok": False, "error": "The screen could not be read just now."}
-            now = time.monotonic()
-            self.detector.feed(now, raw)
-            return {"ok": True, "text": self._look(now, raw, asked=True)}
+            path = self._snapshot()
+            if not path:
+                return {"ok": False, "error": "There is nothing to see right now. Watching is paused, hidden "
+                                              "or not connected."}
+            return {"ok": True, "text": f"The box right now: {path}"}
+        return self._status()
+
+    def _set(self, request):
+        mode = request.get("mode") or self.mode
+        if request.get("sound") is not None:
+            self.sound = bool(request["sound"])
+        if mode in MODES:
+            self.every = request.get("every") or (self.every if mode == self.mode else EVERY.get(mode, self.every))
+            self.last_sent = None if mode == "interval" else self.last_sent
+            if mode != self.mode:
+                self.mode = mode
+                self.rolling = False
+                self.motion.clear()
+                self.reel.last = None
+                self.detector.prev = None
+                for key, value in MODES[mode].items():
+                    setattr(self.detector, key, value)
+                if not self.direct:
+                    self.briefs.append(f"Switch to {mode} mode.")
+            self._show()
         return self._status()
 
     def _status(self):
@@ -427,6 +866,22 @@ class Watcher:
     def _cleanup(self, reason):
         self.running = False
         self._tune()
+        if self.setup:
+            self.setup.terminate()
+            try:
+                self.setup.wait(3)
+            except subprocess.TimeoutExpired:
+                pass
+            self._end(self.setup)
+            self.setup = None
+            reason += " (the sound download was cut short, so it starts over next time)"
+        if self.helper:
+            try:
+                self.helper.sendall(json.dumps({"ok": True, "ended": reason}).encode() + b"\n")
+            except OSError:
+                pass
+            self.helper.close()
+            self.helper = None
         if self.listener:
             self._say(f"ended: {reason}, after {self.looks} look{'' if self.looks == 1 else 's'}")
         if self.server:
@@ -451,7 +906,8 @@ def serve(mode, every, sound, tell):
     told = False
     try:
         watcher.open()
-        tell({"ready": True, "width": watcher.width, "height": watcher.height})
+        tell({"ready": True, "width": watcher.width, "height": watcher.height,
+              "follows": f" The box follows the {watcher.kind}." if watcher.target else ""})
         told = True
         watcher.run()
     except Cancelled:

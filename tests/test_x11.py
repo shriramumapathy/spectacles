@@ -64,9 +64,10 @@ class Harness(unittest.TestCase):
         return self.start(("mousemove", x1, y1), ("mousedown", 1), ("mousemove", (x1 + x2) // 2, y2),
                           ("mousemove", x2, y2), ("mouseup", 1), **kw)
 
-    def listen(self):
+    def listen(self, *flags):
+        """The main conversation. With --looks it watches by itself, without a helper."""
         log = open(os.path.join(self.tmp.name, f"events{time.monotonic()}"), "w+")
-        process = subprocess.Popen(WATCH + ["events"], env=self.env, stdout=log)
+        process = subprocess.Popen(WATCH + ["events", *flags], env=self.env, stdout=log)
         self.addCleanup(log.close)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
@@ -91,7 +92,7 @@ class Desktop(Harness):
     def test_box_is_exact_and_excludes_the_frame(self):
         self.assertIn("300x200", self.drag(200, 150, 500, 350))
         self.assertFalse(os.listdir(self.live), "captured before Claude was listening")
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.assertTrue(self.wait(lambda: "look 1" in text()))
         w, h, rows = pixels(re.search(r"Read (\S+)", text()).group(1))
         self.assertEqual((w, h), (300, 200))
@@ -112,7 +113,7 @@ class Desktop(Harness):
 
     def test_whole_screen_does_not_watch_itself(self):
         self.assertIn(self.size, self.start(("key", "ctrl+a")))
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.assertTrue(self.wait(lambda: "look 1" in text()))
         _, _, rows = pixels(re.search(r"Read (\S+)", text()).group(1))
         self.assertEqual(set(b"".join(rows)), {0}, "our own controls are in the picture")
@@ -124,30 +125,30 @@ class Desktop(Harness):
 
     def test_buttons_on_the_frame(self):
         self.drag(200, 200, 700, 500)
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
-        # The tab sits above the box, 392 wide, with Pause then Stop at its right end.
+        # The tab sits above the box, 444 wide, with Pause then Stop at its right end.
         left = 200 - 6
-        self.xdo("mousemove", left + 392 - 90, 200 - 6 - 15, "click", 1)
+        self.xdo("mousemove", left + 444 - 89, 200 - 6 - 15, "click", 1)
         self.assertTrue(self.wait(lambda: "paused by the user" in text()))
-        self.assertIn("Paused by the user", self.watch("look"))
-        self.xdo("mousemove", left + 392 - 30, 200 - 6 - 15, "click", 1)
+        self.assertIn("nothing to see", self.watch("look"))
+        self.xdo("mousemove", left + 444 - 28, 200 - 6 - 15, "click", 1)
         self.assertTrue(self.wait(lambda: "ended: stopped by the user, on the frame" in text()))
 
     def test_claude_can_drop_off_and_come_back(self):
         self.drag(200, 200, 700, 500)
-        first, text = self.listen()
+        first, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
         first.kill()
         self.assertTrue(self.wait(lambda: self.watch("status").startswith("waiting")))
-        _, again = self.listen()
+        _, again = self.listen("--looks")
         self.assertTrue(self.wait(lambda: self.watch("status").startswith("live")))
         time.sleep(1)
         self.assertEqual(again(), "", "nothing changed, so there is nothing to say")
 
     def test_new_box_replaces_the_old_and_cancel_keeps_it(self):
         self.drag(200, 200, 700, 500)
-        old, text = self.listen()
+        old, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
         self.assertIn("CANCELLED", self.start(("key", "Escape")))
         self.assertTrue(self.watch("status").startswith("live"))
@@ -157,7 +158,7 @@ class Desktop(Harness):
 
     def test_cleans_up_when_killed_and_when_the_display_dies(self):
         self.drag(200, 200, 700, 500)
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
         self.server.send_signal(signal.SIGTERM)
         self.assertTrue(self.wait(lambda: "ended: the display went away" in text()))
@@ -165,7 +166,7 @@ class Desktop(Harness):
 
     def test_interval_mode_reports_even_when_still(self):
         self.drag(200, 200, 700, 500, args=("--mode", "interval", "--every", "5"))
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
         path = re.search(r"Read (\S+)", text()).group(1)
         subprocess.run([sys.executable, os.path.join(ROOT, "hooks", "allow.py")], env=self.env, text=True,

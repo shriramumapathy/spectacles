@@ -10,6 +10,8 @@ KEPT = 40               # candidates held between looks
 WIDE = 1536             # width of the finished picture
 SAME = 5.0              # average difference (0 to 255) below which two stills are alike
 GAP = 4
+# Film has noise in its finest shades. Dropping them halves the file and shows no difference.
+FEWER = bytes(min(255, (v + 2) // 4 * 4) if v < 254 else 255 for v in range(256))
 
 
 def signature(raw, width, height):
@@ -54,8 +56,9 @@ class Reel:
         self.shots = []
         self.last = None        # signature of the newest still Claude was given
 
-    def add(self, now, raw):
-        self.shots.append((now, signature(raw, self.width, self.height),
+    def add(self, now, raw, steady=None):
+        """steady is the same picture without our own windows blanked out."""
+        self.shots.append((now, signature(steady or raw, self.width, self.height),
                            self._scaled(raw, (self.width, self.height), self.size)))
         if len(self.shots) > KEPT:
             # A long wait: thin out the older half and keep the span.
@@ -67,9 +70,15 @@ class Reel:
         return bool(self.shots) and (
             self.last is None or any(difference(s[1], self.last) >= SAME for s in self.shots))
 
-    def cut(self, latest):
+    def drop(self):
+        """Skip this stretch without showing it."""
+        if self.shots:
+            self.last = self.shots[-1][1]
+        self.shots = []
+
+    def cut(self, latest, shots=None):
         """Returns (times, pixels, width, height) and starts a new reel."""
-        shots = choose(self.shots)
+        shots = shots or choose(self.shots)
         self.last = shots[-1][1]
         self.shots = []
         times = [s[0] for s in shots]
@@ -77,8 +86,9 @@ class Reel:
             fit = min(1.0, WIDE / self.width, WIDE * 0.75 / self.height)
             size = max(1, round(self.width * fit)), max(1, round(self.height * fit))
             raw = latest if fit == 1.0 else self._scaled(latest, (self.width, self.height), size)
-            return times, raw, size[0], size[1]
-        return (times,) + self._sheet([s[2] for s in shots])
+            return times, raw.translate(FEWER), size[0], size[1]
+        sheet, width, height = self._sheet([s[2] for s in shots])
+        return times, sheet.translate(FEWER), width, height
 
     def _sheet(self, stills):
         w, h = self.size

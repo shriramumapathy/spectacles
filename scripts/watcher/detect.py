@@ -40,6 +40,7 @@ class Detector:
         self.last_change = 0.0
         self.first_dirty = None
         self.last_sent = None
+        self.share = 0.0        # of the box that changed in the newest frame
 
     def _crc(self, raw, tile):
         col, row = tile
@@ -86,6 +87,7 @@ class Detector:
         first = self.prev is None
         changed = self._changed(raw)
         self.prev = raw
+        self.share = 0.0 if first else len(changed) / (self.cols * self.rows)
         for tile in changed:
             crc = self._crc(raw, tile)
             self.cur[tile] = crc

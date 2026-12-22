@@ -18,7 +18,7 @@ from .xlib import Missing, _load
 
 RATE = 16000
 CHUNK = RATE // 10
-LONGEST = 14            # seconds of unbroken speech before it is cut
+LONGEST = 12            # seconds of unbroken speech before it is cut
 SOUND_SPAN = 5          # seconds per guess at music, laughter and so on
 SOUND_SURE = 0.35
 QUIET = 0.003           # softer than this is silence
@@ -103,10 +103,17 @@ class Listener:
                 uncached_decoder=part("english", "uncached_decode.int8.onnx"),
                 cached_decoder=part("english", "cached_decode.int8.onnx"),
                 tokens=part("english", "tokens.txt"), num_threads=1)
+        elif language == "european":
+            self.words = so.OfflineRecognizer.from_transducer(
+                encoder=part("european", "encoder.int8.onnx"), decoder=part("european", "decoder.int8.onnx"),
+                joiner=part("european", "joiner.int8.onnx"), tokens=part("european", "tokens.txt"),
+                model_type="nemo_transducer", num_threads=2)
         else:
+            size = "small" if language == "world" else "base"
             self.words = so.OfflineRecognizer.from_whisper(
-                encoder=part("any", "base-encoder.int8.onnx"), decoder=part("any", "base-decoder.int8.onnx"),
-                tokens=part("any", "base-tokens.txt"), num_threads=1)
+                encoder=part(language, f"{size}-encoder.int8.onnx"),
+                decoder=part(language, f"{size}-decoder.int8.onnx"),
+                tokens=part(language, f"{size}-tokens.txt"), num_threads=2)
         self.tagger = so.AudioTagging(so.AudioTaggingConfig(
             model=so.AudioTaggingModelConfig(ced=part("sounds", "model.int8.onnx"), num_threads=1,
                                              provider="cpu"),

@@ -1,5 +1,5 @@
 {
-  "description": "Lets Claude open the frames of the box you chose without asking each time",
+  "description": "Lets Claude see the box you chose without asking each time, and gives it a fresh look when you type a message",
   "hooks": {
     "PreToolUse": [
       {
@@ -9,7 +9,9 @@
             "type": "command",
             "if": "Read(//**/live/*.png)",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
+            ],
             "timeout": 5
           }
         ]
@@ -21,14 +23,59 @@
             "type": "command",
             "if": "Bash(python3 *)",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
+            ],
             "timeout": 5
           },
           {
             "type": "command",
             "if": "Monitor(python3 *)",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_spectacles_watcher__next",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/keep_up.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/keep_up.py"
+            ],
             "timeout": 5
           }
         ]

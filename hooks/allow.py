@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Skip the permission prompt for two things only: opening a frame this plugin
-just saved, and running this plugin's own follow-up commands. Anything else
+"""Skip the permission prompt for three things only: opening a frame this plugin
+just saved, running this plugin's own follow-up commands, and the watcher
+agent's one tool, which waits for the next look. Anything else
 gets no opinion, so Claude Code's normal rules apply.
 
 Not on the list: starting a watch (which always needs the user to draw a box),
@@ -21,8 +22,10 @@ from watcher import runtime  # noqa: E402
 SCRIPT = os.path.join(ROOT, "scripts", "watch.py")
 COMMAND = re.compile(
     r'python3 "?' + re.escape(SCRIPT) + r'"? '
-    r"(?:events|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?)+)")
-FRAME = re.compile(r"([0-9]{4,})(?:-close)?\.png")
+    r"(?:events(?: --looks)?|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?)+"
+    r"|brief '[^'\x00-\x1f]{1,1500}')")
+NEXT = "mcp__plugin_spectacles_watcher__next"
+FRAME = re.compile(r"([0-9]{4,})(-close|-now)?\.png")
 
 
 def verdict(call):
@@ -32,10 +35,16 @@ def verdict(call):
         name = FRAME.fullmatch(os.path.basename(path))
         if name and os.path.dirname(path) == runtime.frames() and not os.path.islink(path):
             # Claude is opening this frame, so the watcher may send another.
-            runtime.ask(timeout=1, do="seen", look=int(name.group(1)))
+            if name.group(2) != "-now":
+                runtime.ask(timeout=1, do="seen", look=int(name.group(1)))
             return "a frame from the box the user chose"
     elif tool in ("Bash", "Monitor") and COMMAND.fullmatch((data.get("command") or "").strip()):
+        if re.search(r" events(?: --looks)?$", data["command"].strip()):
+            # Only this session gets fresh looks added to the user's messages.
+            runtime.ask(timeout=1, do="owner", session=call.get("session_id"))
         return "a follow-up command for the box the user chose"
+    elif tool == NEXT:
+        return "the next look at the box the user chose"
     return None
 
 

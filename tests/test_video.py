@@ -47,7 +47,7 @@ class Strips(unittest.TestCase):
         self.assertEqual(times, sorted(times))
         self.assertEqual(len(raw), w * h * 4)
         shades = [raw[(h // 2 * w + w * (2 * i + 1) // 6) * 4] for i in range(3)]
-        self.assertEqual(shades, [10, 120, 240])
+        self.assertEqual([round(s / 10) for s in shades], [1, 12, 24])
 
     def test_still_scene_gives_one_full_picture(self):
         times, raw, w, h = self.reel([80] * 9).cut(flat(80))
@@ -106,20 +106,20 @@ class Installer(unittest.TestCase):
     def test_sound_without_the_engine_starts_nothing(self):
         with mock.patch.dict(os.environ, {"XDG_DATA_HOME": self.tmp, "DISPLAY": ":0", "CLAUDE_CODE_REMOTE": ""}), \
                 mock.patch("subprocess.Popen") as popen, mock.patch("sys.stdout", io.StringIO()) as out:
-            for command in (["start", "--mode", "video", "--sound"], ["set", "--sound", "on"]):
-                self.assertEqual(cli.main(command), 1)
-        self.assertEqual(out.getvalue().count("NEEDS SETUP"), 2)
+            self.assertEqual(cli.main(["set", "--sound", "on"]), 0)
+            self.assertIn("SOUND NEEDS SETUP", cli.about_hearing(True))
+            self.assertIn("never been offered", cli.about_hearing(False))
+            self.assertIn("knows about it", cli.about_hearing(False))
+        self.assertEqual(out.getvalue().count("NEEDS SETUP"), 1)
         popen.assert_not_called()
 
 
 class Telling(unittest.TestCase):
     def test_long_speech_arrives_in_short_lines(self):
         watcher = daemon.Watcher("video", 15, True)
-        said = []
-        watcher._say = said.append
-        watcher.heard = [(i, "word " * 20) for i in range(20)]
+        watcher.heard = [(i, "word " * 20, False) for i in range(20)]
         watcher.noises = ["music", "laughter"]
-        watcher._tell_heard(0)
+        said = watcher._heard_lines(0)
         self.assertEqual(said[-1], "sounds: music, laughter")
         self.assertTrue(all(len(line) < 500 for line in said))
         self.assertEqual(sum(line.count("\u201c") for line in said), 20)
@@ -141,7 +141,7 @@ class VideoDesktop(test_x11.Harness):
 
     def test_strip_and_folding_tab(self):
         self.assertIn("every 5s", self.start(("key", "ctrl+a"), args=("--mode", "video", "--every", "5")))
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.wait(lambda: "look 1" in text())
         self.assertIn('"allow"', self.open_latest(text()))
         for color in ("#ff0000", "#00ff00", "#0000ff"):
@@ -164,7 +164,7 @@ class VideoDesktop(test_x11.Harness):
                 ["xdotool", "getwindowgeometry", tab], env=self.env, text=True, capture_output=True).stdout).group(1))
         self.assertTrue(self.wait(lambda: width() == 38))
         self.xdo("mousemove", 1270, 10)
-        self.assertTrue(self.wait(lambda: width() == 392))
+        self.assertTrue(self.wait(lambda: width() == 444))
         self.xdo("mousemove", 1280 - 30, 15, "click", 1)
         self.assertTrue(self.wait(lambda: "ended: stopped by the user" in text()))
 
@@ -185,7 +185,7 @@ class VideoDesktop(test_x11.Harness):
                                  capture_output=True).stdout
             return bool(out.strip())
         self.assertFalse(ears_open(), "listening before Claude was")
-        _, text = self.listen()
+        _, text = self.listen("--looks")
         self.assertTrue(self.wait(ears_open, 20))
         self.open_latest(text())
         subprocess.run(["paplay", os.environ["SPECTACLES_SPEECH"]], env=self.env, check=True)

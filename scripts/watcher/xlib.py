@@ -95,6 +95,7 @@ MASK_ENTER, MASK_LEAVE, MASK_EXPOSE, MASK_STRUCTURE = 16, 32, 1 << 15, 1 << 17
 CW_BACK_PIXEL, CW_OVERRIDE, CW_EVENTS, CW_CURSOR = 2, 1 << 9, 1 << 11, 1 << 14
 CURSOR_CROSSHAIR, CURSOR_HAND = 34, 60
 KEY_ESCAPE, KEY_A, STATE_CONTROL = 0xFF1B, 0x61, 4
+KEY_RETURN, KEY_KEYPAD_ENTER, KEY_BACKSPACE = 0xFF0D, 0xFF8D, 0xFF08
 ZPIXMAP, ALL_PLANES, VIEWABLE = 2, 0xFFFFFFFFFFFFFFFF, 2
 
 _ERROR_HANDLER = C.CFUNCTYPE(int_, P, C.POINTER(ErrorEvent))
@@ -143,6 +144,11 @@ class Display:
             "XResourceManagerString": (C.c_char_p, [d]),
             "XSetErrorHandler": (P, [_ERROR_HANDLER]), "XSetIOErrorHandler": (P, [_IO_HANDLER]),
             "XCloseDisplay": (int_, [d]),
+            "XSetInputFocus": (int_, [d, w, int_, ulong]),
+            "XSetLocaleModifiers": (C.c_char_p, [C.c_char_p]),
+            "XOpenIM": (P, [d, P, P, P]), "XFilterEvent": (int_, [C.POINTER(Event), w]),
+            "XSetICFocus": (None, [P]), "XDestroyIC": (None, [P]),
+            "Xutf8LookupString": (int_, [P, C.POINTER(InputEvent), P, int_, C.POINTER(ulong), C.POINTER(int_)]),
         })
         _bind(self.rr, {
             "XRRGetMonitors": (C.POINTER(MonitorInfo), [d, w, int_, C.POINTER(int_)]),
@@ -197,23 +203,32 @@ class Display:
     def atom(self, name):
         return self.x.XInternAtom(self.d, name.encode(), 0)
 
-    def windows(self):
-        """Visible application windows, topmost first."""
+    def numbers(self, win, name):
+        """A window property made of numbers (atoms, windows, counts)."""
         kind, fmt, count, rest, data = ulong(), int_(), ulong(), ulong(), P()
-        self.x.XGetWindowProperty(self.d, self.root, self.atom("_NET_CLIENT_LIST_STACKING"), 0, 4096,
-                                  0, 0, C.byref(kind), C.byref(fmt), C.byref(count), C.byref(rest),
-                                  C.byref(data))
+        self.x.XGetWindowProperty(self.d, win, self.atom(name), 0, 4096, 0, 0, C.byref(kind), C.byref(fmt),
+                                  C.byref(count), C.byref(rest), C.byref(data))
         if not data:
             return []
-        ids = C.cast(data, C.POINTER(ulong))[:count.value] if fmt.value == 32 else []
+        found = C.cast(data, C.POINTER(ulong))[:count.value] if fmt.value == 32 else []
         self.x.XFree(data)
+        return found
+
+    def windows(self):
+        """Application windows the user can see now, topmost first, as (id, rect)."""
+        desktop = self.numbers(self.root, "_NET_CURRENT_DESKTOP")
+        hidden = self.atom("_NET_WM_STATE_HIDDEN")
         out = []
-        for win in reversed(ids):
+        for win in reversed(self.numbers(self.root, "_NET_CLIENT_LIST_STACKING")):
             a = self.attributes(win)
-            if a and a.map_state == VIEWABLE:
-                rect = self.rect(win)
-                if rect:
-                    out.append(rect)
+            if not a or a.map_state != VIEWABLE or hidden in self.numbers(win, "_NET_WM_STATE"):
+                continue
+            on = self.numbers(win, "_NET_WM_DESKTOP")
+            if desktop and on and on[0] not in (desktop[0], 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+                continue
+            rect = self.rect(win)
+            if rect:
+                out.append((win, rect))
         return out
 
     def scale(self):
@@ -238,8 +253,28 @@ class Display:
         return win
 
     def make_fullscreen(self, win):
-        state = (ulong * 1)(self.atom("_NET_WM_STATE_FULLSCREEN"))
-        self.x.XChangeProperty(self.d, win, self.atom("_NET_WM_STATE"), 4, 32, 0, state, 1)
+        self._state(win, "_NET_WM_STATE_FULLSCREEN")
+
+    def make_floating(self, win):
+        """A small window without a title bar that the desktop leaves where we put it."""
+        self._state(win, "_NET_WM_STATE_ABOVE")
+        self._numbers(win, "_NET_WM_WINDOW_TYPE", 4, self.atom("_NET_WM_WINDOW_TYPE_DIALOG"))
+        self._numbers(win, "_MOTIF_WM_HINTS", self.atom("_MOTIF_WM_HINTS"), 2, 0, 0, 0, 0)
+
+    def place(self, win, rect):
+        """Ask the window manager to respect this position and size."""
+        x, y, w, h = rect
+        position, size, fixed = 1 | 4, 2 | 8, 16 | 32       # by the user and the program, no resizing
+        self._numbers(win, "WM_NORMAL_HINTS", 41, position | size | fixed, x, y, w, h, w, h, w, h,
+                      0, 0, 0, 0, 0, 0, 0, 0, 1)
+
+    def _state(self, win, name):
+        self._numbers(win, "_NET_WM_STATE", 4, self.atom(name))
+
+    def _numbers(self, win, name, kind, *values):
+        """Set a property. Kind 4 is ATOM, 41 is WM_SIZE_HINTS."""
+        self.x.XChangeProperty(self.d, win, self.atom(name), kind, 32, 0,
+                               (ulong * len(values))(*values), len(values))
 
     def cursor(self, shape):
         return self.x.XCreateFontCursor(self.d, shape)
@@ -267,7 +302,39 @@ class Display:
         while self.x.XPending(self.d):
             event = Event()
             self.x.XNextEvent(self.d, C.byref(event))
+            if getattr(self, "im", None) and self.x.XFilterEvent(C.byref(event), 0):
+                continue
             yield event
+
+    def typing(self, win):
+        """Start text input on a window, with the user's own input method where possible."""
+        import locale
+        try:
+            locale.setlocale(locale.LC_CTYPE, "")
+        except locale.Error:
+            pass
+        self.x.XSetLocaleModifiers(b"")
+        if not getattr(self, "im", None):
+            self.im = self.x.XOpenIM(self.d, None, None, None)
+        if not self.im:
+            return None
+        make = self.x.XCreateIC
+        make.restype = P
+        context = make(P(self.im), C.c_char_p(b"inputStyle"), ulong(0x0408), C.c_char_p(b"clientWindow"),
+                       ulong(win), P(None))
+        if context:
+            self.x.XSetICFocus(context)
+        return context
+
+    def typed(self, context, event):
+        """The text of a key press."""
+        if not context:
+            key = self.keysym(event)
+            return chr(key) if 0x20 <= key < 0x100 else ""
+        buffer, key, status = C.create_string_buffer(256), ulong(), int_()
+        size = self.x.Xutf8LookupString(context, C.byref(event.input), buffer, 255, C.byref(key), C.byref(status))
+        text = buffer.raw[:max(0, size)].decode("utf-8", "ignore")
+        return "".join(c for c in text if c.isprintable())
 
     def keysym(self, event):
         return self.x.XLookupKeysym(C.byref(event.input), 0)

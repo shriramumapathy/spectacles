@@ -10,4 +10,4 @@ Run this, exactly as written:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/watch.py" stop
 ```
 
-Then tell the user in one line that you can no longer see their screen. If you noticed anything worth keeping, add a short recap of your notes with times.
+Then tell the user in one line that you can no longer see their screen. The watcher agent, if there is one, then reports back with its notes. Turn those into a short recap that fits what they watched, or skip it if there is nothing worth keeping.
