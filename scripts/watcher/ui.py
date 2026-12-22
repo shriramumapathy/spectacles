@@ -121,7 +121,13 @@ class Picker:
     def _loop(self, deadline, cancelled):
         dp = self.dp
         dirty = True
+        asked, again = 0, time.monotonic() + 0.1
         while time.monotonic() < deadline and not cancelled():
+            if self.managed and asked < 5 and time.monotonic() > again:
+                # If the picker isn't full screen, the box ends up somewhere else.
+                asked, again = asked + 1, time.monotonic() + 0.4
+                dp.ask_fullscreen(self.win)
+                dp.flush()
             for event in dp.events():
                 kind, e = event.type, event.input
                 if event.any.window != self.win:

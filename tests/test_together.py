@@ -231,9 +231,9 @@ class Together(test_x11.Harness):
         self.assertTrue(self.wait(lambda: "asked on the frame" in text()), text())
         self.assertIn("what's this é?", text())
         self.assertTrue(os.path.exists(re.search(r"right now: (\S+)", text()).group(1)))
-        tabs = self.count_windows()
+        self.assertTrue(self.wait(lambda: self.count_windows() == 6))     # four strips, the tab and the caption
         self.hook("keep_up.py", hook_event_name="Stop", session_id="mine", last_assistant_message="A **blank** wall.")
-        self.assertEqual(self.count_windows(), tabs)     # the caption was up, now with the answer
+        self.assertEqual(self.count_windows(), 6)     # the caption stays up, now with the answer
 
     def count_windows(self):
         return len(subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Spectacles"], env=self.env,

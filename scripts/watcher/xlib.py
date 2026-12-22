@@ -58,8 +58,12 @@ class AnyEvent(C.Structure):
     _fields_ = [("type", int_), ("serial", ulong), ("send_event", int_), ("display", P), ("window", ulong)]
 
 
+class ClientMessage(C.Structure):
+    _fields_ = AnyEvent._fields_ + [("message", ulong), ("format", int_), ("data", long_ * 5)]
+
+
 class Event(C.Union):
-    _fields_ = [("type", int_), ("any", AnyEvent), ("input", InputEvent), ("pad", long_ * 24)]
+    _fields_ = [("type", int_), ("any", AnyEvent), ("input", InputEvent), ("client", ClientMessage), ("pad", long_ * 24)]
 
 
 class ErrorEvent(C.Structure):
@@ -119,6 +123,7 @@ class Display:
             "XSync": (int_, [d, int_]), "XMapWindow": (int_, [d, w]), "XMapRaised": (int_, [d, w]),
             "XUnmapWindow": (int_, [d, w]), "XDestroyWindow": (int_, [d, w]),
             "XRaiseWindow": (int_, [d, w]),
+            "XSendEvent": (int_, [d, w, int_, long_, C.POINTER(Event)]),
             "XMoveResizeWindow": (int_, [d, w, int_, int_, uint, uint]),
             "XCreateWindow": (w, [d, w, int_, int_, uint, uint, uint, int_, uint, P, ulong,
                                   C.POINTER(SetWindowAttributes)]),
@@ -305,7 +310,16 @@ class Display:
         self.x.XUngrabKeyboard(self.d, 0)
 
     def make_fullscreen(self, win):
+        """Before the window is on the screen."""
         self._state(win, "_NET_WM_STATE_FULLSCREEN")
+
+    def ask_fullscreen(self, win):
+        """Once it is on the screen. Some Wayland desktops only listen then."""
+        event = Event()
+        event.client.type, event.client.window, event.client.format = 33, win, 32
+        event.client.message = self.atom("_NET_WM_STATE")
+        event.client.data[:] = 1, self.atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0      # 1: add, 1: from a program
+        self.x.XSendEvent(self.d, self.root, 0, 1 << 19 | 1 << 20, C.byref(event))    # what window managers read
 
     def make_floating(self, win):
         """A small window without a title bar that the desktop leaves where we put it."""

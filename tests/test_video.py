@@ -163,7 +163,8 @@ class VideoDesktop(test_x11.Harness):
         def widths():
             return {int(w) for win in ours for w in re.findall(r"Geometry: (\d+)x", subprocess.run(
                 ["xdotool", "getwindowgeometry", win], env=self.env, text=True, capture_output=True).stdout)}
-        self.assertTrue(self.wait(lambda: 38 in widths()), widths())
+        self.assertTrue(self.wait(lambda: 38 in widths()), (widths(), self.watch("status"), subprocess.run(
+            ["xdotool", "getmouselocation"], env=self.env, text=True, capture_output=True).stdout))
         self.xdo("mousemove", 1270, 10)
         self.assertTrue(self.wait(lambda: 444 in widths()), widths())
         self.xdo("mousemove", 1280 - 30, 15, "click", 1)
