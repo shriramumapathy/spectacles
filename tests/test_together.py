@@ -274,7 +274,7 @@ class Together(test_x11.Harness):
         player.join()
         self.watch("stop")
         reader.join(5)
-        self.assertTrue(any("video, " in s for s in said), said)
+        self.assertTrue(any(" stills in reading order" in s for s in said), said)
         self.assertTrue(any("has looped" in s for s in said), said)
         self.assertLessEqual(sum("has looped" in s for s in said), 2)
 
@@ -286,6 +286,33 @@ class Together(test_x11.Harness):
             if "ended" in words:
                 return
             tool.next()
+
+    def test_record_settings_and_the_end_of_the_session(self):
+        folder = self.env["XDG_CACHE_HOME"] + "/spectacles/record"
+        tool, _ = self.begin()
+        self.hook("allow.py", tool_name="Monitor", session_id="mine",
+                  tool_input={"command": f"python3 {ROOT}/scripts/watch.py events"})
+        tool.next()
+        self.assertIn("note: Sound is off.", tool.got()[0])
+        tool.next("A plain wall.")
+        time.sleep(0.5)
+        out = self.watch("record")
+        self.assertIn("Claude said: A plain wall.", out)
+        self.assertTrue(os.path.exists(re.search(r"(\S+\.png)", out).group(1)))
+        self.watch("settings", "record", "off")
+        self.assertFalse(os.path.exists(folder))
+        self.watch("brief", "look again")
+        tool.got()
+        self.assertFalse(os.path.exists(folder), "kept a record after it was turned off")
+        self.watch("settings", "record", "session")
+        tool.next("Still a wall.")
+        self.assertTrue(self.wait(lambda: "Still a wall." in self.watch("record")))
+        self.hook("keep_up.py", hook_event_name="SessionEnd", session_id="other", reason="clear")
+        self.assertTrue(os.path.exists(folder))
+        self.hook("keep_up.py", hook_event_name="SessionEnd", session_id="mine", reason="prompt_input_exit")
+        self.assertTrue(self.wait(lambda: not self.watch("status").startswith("live")))
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(folder), "the record outlived the session")
 
     def test_missing_helper_is_reported(self):
         tool, text = self.begin()
@@ -410,6 +437,26 @@ class Following(test_x11.Harness):
         self.assertTrue(self.wait(lambda: self.watch("status").startswith("live")))
         self.film.kill()
         self.assertTrue(self.wait(lambda: "the window was closed" in text()))
+
+    def test_a_new_title_means_a_new_video(self):
+        self.start(("mousemove", 400, 260), ("click", 1))
+        self.listen()
+        tool = Tool(self.env)
+        self.addCleanup(tool.close)
+        said = []
+        reader = threading.Thread(target=Together.read_all, args=(tool, said), daemon=True)
+        tool.next()
+        reader.start()
+        self.assertTrue(self.wait(lambda: "window title: \u201cfilm\u201d" in "\n".join(said), 20), said)
+        self.wm("-r", "film", "-N", "(9+) \u25b6 The Second Film")
+        self.assertTrue(self.wait(lambda: "another video: \u201cThe Second Film\u201d" in "\n".join(said), 25), said)
+        self.assertIn("window title: The Second Film", self.watch("record"))
+        self.assertNotIn("Third", self.watch("settings", "titles", "off"))
+        self.wm("-r", "film", "-N", "Third")
+        time.sleep(3)
+        self.assertNotIn("Third", self.watch("record"))
+        self.watch("stop")
+        reader.join(5)
 
 
 if __name__ == "__main__":

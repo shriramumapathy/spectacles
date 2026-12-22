@@ -1,6 +1,7 @@
 """The small part of Xlib and cairo this plugin needs, through ctypes."""
 
 import ctypes as C
+import re
 import ctypes.util
 
 from . import NAME
@@ -213,6 +214,18 @@ class Display:
         found = C.cast(data, C.POINTER(ulong))[:count.value] if fmt.value == 32 else []
         self.x.XFree(data)
         return found
+
+    def title(self, win):
+        """The title of a window, without counters and symbols at the front."""
+        kind, fmt, count, rest, data = ulong(), int_(), ulong(), ulong(), P()
+        self.x.XGetWindowProperty(self.d, win, self.atom("_NET_WM_NAME"), 0, 256, 0, 0, C.byref(kind),
+                                  C.byref(fmt), C.byref(count), C.byref(rest), C.byref(data))
+        if not data:
+            return ""
+        raw = C.string_at(data, count.value) if fmt.value == 8 else b""
+        self.x.XFree(data)
+        text = " ".join("".join(c if c.isprintable() else " " for c in raw.decode("utf-8", "ignore")).split())
+        return re.sub(r"^(?:\(\d+\+?\)|[^\w(\[\"'\u201c])+\s*", "", text)[:200]
 
     def windows(self):
         """Application windows the user can see now, topmost first, as (id, rect)."""

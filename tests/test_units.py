@@ -137,12 +137,13 @@ class Permission(unittest.TestCase):
 
     def test_own_follow_up_commands_only(self):
         s = f'python3 "{allow.SCRIPT}"'
-        for good in (f"{s} events", f"{s} events --looks", f"{s} brief 'list 5 differences; $x'", f"{s} stop", f"{s} set --mode interval --every 60s",
+        for good in (f"{s} events", f"{s} events --looks", f"{s} record", f"{s} record --from 11:54:03 --to 11:55",
+                     f"{s} settings", f"{s} settings detail high language ta", f"{s} brief 'list 5 differences; $x'", f"{s} stop", f"{s} set --mode interval --every 60s",
                      f"{s} set --mode video --sound off"):
             self.assertTrue(self.run_command(good), good)
         self.assertTrue(self.run_command(f"{s} events", "Monitor"))
         for bad in (f"{s} start --mode quiet", f"{s} brief 'a' 'b'; id", f"{s} brief 'a'$(id)", f"{s} brief \"$(id)\"",
-                    f"{s} brief 'a\nb'", f"{s} stop; rm -rf ~", f"{s} stop && id", f"{s} stop\nid",
+                    f"{s} brief 'a\nb'", f"{s} settings record week", f"{s} settings titles on", f"{s} record --from $(id)", f"{s} stop; rm -rf ~", f"{s} stop && id", f"{s} stop\nid",
                     f"{s} set --every $(id)", f"{s} set --mode `id`", "python3 evil.py stop",
                     f"X=1 {s} stop", f"{s} stop > ~/.bashrc", f"{s} _serve quiet 1 1",
                     f"{s} set --sound on", f"{s} hearing install english", f"{s} hearing remove", f"{s} _listen"):

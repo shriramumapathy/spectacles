@@ -1,13 +1,14 @@
 """Turn a stretch of video into one picture: a few stills, in order.
 
-Stills are chosen where the picture differs most, so a car chase gets six and
-a talking head gets one or two.
+Stills are chosen one per scene and then where the picture differs most, so a
+car chase gets the most and a talking head gets one or two.
 """
 
 SMALL = (24, 14)        # samples per still, for telling scenes apart
 MOST = 6                # stills in one picture
-KEPT = 40               # candidates held between looks
+KEPT = 80               # candidates held between looks
 WIDE = 1536             # width of the finished picture
+CUT = 14.0              # difference between neighbours that means a new scene
 SAME = 5.0              # average difference (0 to 255) below which two stills are alike
 GAP = 4
 # Film has noise in its finest shades. Dropping them halves the file and shows no difference.
@@ -30,12 +31,38 @@ def difference(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
+def scenes(shots):
+    """Split shots wherever the picture jumps. Returns lists of positions."""
+    out = [[0]] if shots else []
+    for i in range(1, len(shots)):
+        if difference(shots[i][1], shots[i - 1][1]) >= CUT:
+            out.append([i])
+        else:
+            out[-1].append(i)
+    return out
+
+
 def choose(shots, most=MOST):
-    """Pick the shots that differ most from each other. Always includes the newest.
+    """Pick the shots that tell the story: one from every scene, spread over the whole
+    stretch, then more from wherever the picture still differs.
 
     shots is a list of (time, signature, ...), oldest first."""
-    picked = [len(shots) - 1]
-    far = [difference(s[1], shots[-1][1]) for s in shots]
+    if not shots:
+        return []
+    parts = scenes(shots)
+    if len(parts) > most:
+        # Too many cuts for one picture: the longest scene from each equal share of the time.
+        share = len(parts) / most
+        parts = [max(parts[int(i * share):max(int(i * share) + 1, int((i + 1) * share))], key=len)
+                 for i in range(most)]
+    picked = [part[len(part) // 2] for part in parts]
+    picked[-1] = parts[-1][-1]
+    fresh = [picked[0]]
+    for i in picked[1:]:        # a cut back to the same picture needs no second still, unless time has passed
+        if all(difference(shots[i][1], shots[j][1]) >= SAME for j in fresh):
+            fresh.append(i)
+    picked = fresh
+    far = [min(difference(s[1], shots[j][1]) for j in picked) for s in shots]
     while len(picked) < most:
         best = max(range(len(shots)), key=far.__getitem__)
         if far[best] < SAME:
@@ -54,12 +81,15 @@ class Reel:
         fit = min(1.0, (WIDE - GAP) / 2 / width, WIDE * 0.45 / height)
         self.size = max(1, round(width * fit)), max(1, round(height * fit))
         self.shots = []
+        self.cuts = 0           # scene changes since the last look
         self.last = None        # signature of the newest still Claude was given
 
     def add(self, now, raw, steady=None):
         """steady is the same picture without our own windows blanked out."""
         self.shots.append((now, signature(steady or raw, self.width, self.height),
                            self._scaled(raw, (self.width, self.height), self.size)))
+        if len(self.shots) > 1 and difference(self.shots[-1][1], self.shots[-2][1]) >= CUT:
+            self.cuts += 1
         if len(self.shots) > KEPT:
             # A long wait: thin out the older half and keep the span.
             half = KEPT // 2
@@ -74,13 +104,13 @@ class Reel:
         """Skip this stretch without showing it."""
         if self.shots:
             self.last = self.shots[-1][1]
-        self.shots = []
+        self.shots, self.cuts = [], 0
 
     def cut(self, latest, shots=None):
         """Returns (times, pixels, width, height) and starts a new reel."""
         shots = shots or choose(self.shots)
-        self.last = shots[-1][1]
-        self.shots = []
+        self.last = (self.shots or shots)[-1][1]
+        self.shots, self.cuts = [], 0
         times = [s[0] for s in shots]
         if len(shots) == 1:
             fit = min(1.0, WIDE / self.width, WIDE * 0.75 / self.height)

@@ -5,6 +5,8 @@ The parts below work anywhere Python does and need no change:
 - `detect.py` decides when a look is worthwhile
 - `png.py` writes images
 - `film.py`, `repeats.py` and `snap.py` pick stills, notice loops and find the video
+- `speech.py` turns sound into words, voices and languages
+- `record.py` and `settings.py` keep the timeline and the user's choices
 - `tools.py` hands looks to the helper agent
 - `hearing.py` fetches the speech engine (add the platform's files to `ENGINE`)
 - `cli.py` is what Claude runs

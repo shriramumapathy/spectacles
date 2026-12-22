@@ -1,0 +1,77 @@
+"""What the user can change, and keep, across sessions."""
+
+import json
+import os
+
+from . import SLUG
+
+# name: (default, choices or None, what it does)
+ALL = {
+    "record": ("session", ("off", "session", "week"),
+               "keep what was seen and heard, so Claude can answer in detail later: not at all, "
+               "until the Claude session ends, or for a week"),
+    "detail": ("normal", ("low", "normal", "high"),
+               "how closely to look at video. More detail catches more cuts and uses more tokens"),
+    "voices": ("on", ("on", "off"), "tell voices apart, as voice A, voice B and so on"),
+    "mixups": ("on", ("on", "off"), "catch lines written in the wrong alphabet, and redo or drop them"),
+    "speech": ("auto", ("auto", "european", "world"),
+               "which speech model to use. Auto listens for the language and picks"),
+    "language": ("auto", None, "the language to expect, such as en, ta or hi. Auto works it out"),
+    "titles": ("on", ("on", "off"),
+               "read the title of the window you picked, to notice a new video and get names right"),
+}
+
+
+class BadSetting(ValueError):
+    """Says what is allowed instead."""
+
+
+def path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, SLUG, "settings.json")
+
+
+def _check(name, value):
+    if name not in ALL:
+        raise BadSetting(f"There is no setting called {name}. There are: {', '.join(ALL)}.")
+    choices = ALL[name][1]
+    if choices and value not in choices:
+        raise BadSetting(f"{name} can be {', '.join(choices[:-1])} or {choices[-1]}.")
+    if not choices and value != "auto" and not (value.isascii() and value.isalpha() and 2 <= len(value) <= 3):
+        raise BadSetting(f"{name} is auto, or a language code such as en, ta, hi or es.")
+
+
+def load():
+    """Every setting. Anything missing or broken falls back to its default."""
+    out = {name: default for name, (default, _choices, _about) in ALL.items()}
+    try:
+        with open(path(), encoding="utf-8") as file:
+            saved = json.load(file)
+        for name, value in saved.items():
+            _check(name, value)
+            out[name] = value
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return out
+
+
+def change(pairs):
+    """Save new values. pairs is a list of (name, value). Returns every setting."""
+    for name, value in pairs:
+        _check(name, value)
+    now = dict(load(), **dict(pairs))
+    os.makedirs(os.path.dirname(path()), mode=0o700, exist_ok=True)
+    fresh = path() + ".new"
+    with open(fresh, "w", encoding="utf-8") as file:
+        json.dump(now, file, indent=2)
+        file.write("\n")
+    os.replace(fresh, path())
+    return now
+
+
+def reset():
+    try:
+        os.unlink(path())
+    except OSError:
+        pass
+    return load()

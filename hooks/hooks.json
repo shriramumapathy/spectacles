@@ -13,6 +13,15 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
             ],
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Read(//**/record/*.png)",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/allow.py"
+            ],
+            "timeout": 5
           }
         ]
       },
@@ -68,6 +77,20 @@
       }
     ],
     "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/keep_up.py"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
       {
         "hooks": [
           {

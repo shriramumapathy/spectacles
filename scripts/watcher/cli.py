@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 
-from . import NAME, SLUG, __version__, hearing, runtime
+from . import NAME, SLUG, __version__, hearing, record, runtime, settings
 from .daemon import EVERY, MODES, serve
 
 PYTHONS = ("/usr/bin/python3", "/usr/bin/python3.14", "/usr/bin/python3.13", "/usr/bin/python3.12",
@@ -56,8 +56,8 @@ def python_for_portal():
 
 
 def sizes():
-    return (f"hearing install european (English and 24 other European languages, {hearing.DOWNLOAD_MB['european']} MB) "
-            f"or hearing install world (about 99 languages, less exact, {hearing.DOWNLOAD_MB['world']} MB)")
+    return (f"hearing install european (English and 24 other European languages, {hearing.megabytes('european')} MB) "
+            f"or hearing install world (about 99 languages, less exact, {hearing.megabytes('world')} MB)")
 
 
 def needs_hearing():
@@ -73,6 +73,8 @@ def about_hearing(wanted):
         text = "Sound is on." if wanted else "Sound is set up and off."
         if have in hearing.OLD:
             text += f" It uses an older, less exact speech model. A better one: {sizes()}."
+        elif not hearing.can_tell_voices() and settings.load()["voices"] == "on":
+            text += (f" An add-on of {hearing.megabytes(have)} MB can tell voices apart: hearing install {have}.")
         return text
     if wanted:
         return f"SOUND NEEDS SETUP: it stays off until the user agrees to a one-time download: {sizes()}."
@@ -87,7 +89,6 @@ def start(args):
         return fail(problem)
     wanted = args.sound
     args.sound = bool(wanted and hearing.chosen())
-    args.every = args.every or EVERY.get(args.mode, 30.0)
     python = sys.executable
     from .sources import is_wayland
     if is_wayland():
@@ -97,7 +98,7 @@ def start(args):
                         "manager (Debian and Ubuntu: python3-gi gir1.2-gst-plugins-base-1.0 "
                         "gstreamer1.0-pipewire).")
     read, write = os.pipe()
-    command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every),
+    command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every or 0),
                str(int(args.sound)), str(write)]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[write],
@@ -111,7 +112,7 @@ def start(args):
         return 0
     if reply.get("error"):
         return fail(reply["error"])
-    every = f", every {args.every:g}s" if args.mode in EVERY else ""
+    every = f", every {reply['every']:g}s" if args.mode in EVERY else ""
     print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
           f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted)}")
     return 0
@@ -121,7 +122,7 @@ def run_serve(args):
     def tell(message):
         with os.fdopen(args.fd, "w") as pipe:
             pipe.write(json.dumps(message) + "\n")
-    serve(args.mode, args.every, bool(args.sound), tell)
+    serve(args.mode, args.every or None, bool(args.sound), tell)
     return 0
 
 
@@ -151,7 +152,7 @@ def events(args):
 
 def run_listen(_args):
     from .ears import listen
-    return listen(hearing.chosen())
+    return listen(hearing.installed())
 
 
 def run_fetch(args):
@@ -166,7 +167,45 @@ def run_fetch(args):
     return 0
 
 
+def run_record(args):
+    if args.what == "delete":
+        found = record.delete()
+        runtime.ask(do="forget")        # a watch that is still going starts a new one
+        print("The record is deleted." if found else "There was no record.")
+        return 0
+    try:
+        print(record.show(args.start, args.end))
+    except (ValueError, OverflowError):
+        print("Give times as HH:MM or HH:MM:SS.")
+        return 1
+    return 0
+
+
+def run_settings(args):
+    words = args.change
+    try:
+        if words == ["reset"]:
+            now = settings.reset()
+        elif len(words) % 2:
+            raise settings.BadSetting("Give a name and a value, such as: settings detail high")
+        else:
+            now = settings.change(list(zip(words[::2], words[1::2]))) if words else settings.load()
+    except settings.BadSetting as error:
+        print(error)
+        return 1
+    if words:
+        if now["record"] == "off":
+            record.delete()
+        runtime.ask(do="settings")
+        print("Saved. It applies right away, and in every session from now on.")
+    for name, (default, choices, about) in settings.ALL.items():
+        allowed = ", ".join(choices) if choices else "auto or a language code"
+        print(f"{name}: {now[name]}{'' if now[name] == default else f' (normally {default})'}. {about} [{allowed}]")
+    return 0
+
+
 def run_tools(_args):
+    record.tidy(settings.load()["record"])
     from .tools import serve as serve_tools
     return serve_tools()
 
@@ -185,8 +224,15 @@ def run_hearing(args):
         print("INSTALLED: hearing is ready.")
     else:
         now = hearing.chosen()
-        print({None: "Hearing is not installed.", "european": "Hearing is ready, for European languages.",
-               "world": "Hearing is ready, for most languages."}.get(now, "Hearing is ready, with an older model."))
+        have = hearing.installed()
+        if len(have) == 2:
+            print("Hearing is ready, with both models. The speech setting decides which one is used: "
+                  f"{settings.load()['speech']}.")
+        else:
+            print({None: "Hearing is not installed.", "european": "Hearing is ready, for European languages.",
+                   "world": "Hearing is ready, for most languages."}.get(now, "Hearing is ready, with an older model."))
+        if now and not hearing.can_tell_voices():
+            print(f"Telling voices apart needs {hearing.megabytes(now)} MB more: hearing install {now}.")
     return 0
 
 
@@ -253,6 +299,14 @@ def main(argv=None):
     p = sub.add_parser("brief", help="tell the helper what the user wants now")
     p.add_argument("text")
     p.set_defaults(run=lambda a: show(runtime.ask(do="brief", text=a.text)))
+    p = sub.add_parser("record", help="print or delete the timeline of what was seen and heard")
+    p.add_argument("what", nargs="?", choices=("show", "delete"), default="show")
+    p.add_argument("--from", dest="start", metavar="HH:MM:SS")
+    p.add_argument("--to", dest="end", metavar="HH:MM:SS")
+    p.set_defaults(run=run_record)
+    p = sub.add_parser("settings", help="show or change settings: settings NAME VALUE ...")
+    p.add_argument("change", nargs="*")
+    p.set_defaults(run=run_settings)
     p = sub.add_parser("_serve")
     p.add_argument("mode")
     p.add_argument("every", type=float)

@@ -4,7 +4,8 @@
 When the user sends a message, Claude also gets a fresh picture of the box and
 the last minute of what was said, so it can answer about this very moment. When
 Claude finishes an answer to something typed on the frame, the frame shows it.
-In every other session, and when nothing is being watched, this does nothing.
+When that session ends, watching stops and its record is deleted, unless the
+user chose to keep it longer. In every other session, and when nothing is being watched, this does nothing.
 """
 
 import json
@@ -15,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from watcher import runtime  # noqa: E402
+from watcher import record, runtime, settings  # noqa: E402
 
 
 def main():
@@ -23,9 +24,13 @@ def main():
         call = json.load(sys.stdin)
     except ValueError:
         return
+    session = call.get("session_id")
+    if call.get("hook_event_name") == "SessionEnd":
+        runtime.ask(timeout=1, do="bye", session=session)
+        record.end_session(session, settings.load()["record"])
+        return
     if call.get("agent_id") or not os.path.exists(runtime.socket_path()):
         return
-    session = call.get("session_id")
     if call.get("hook_event_name") == "Stop":
         runtime.ask(timeout=2, do="reply", session=session, text=call.get("last_assistant_message") or "")
         return

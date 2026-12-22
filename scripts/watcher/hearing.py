@@ -90,6 +90,9 @@ PARTS = {
         "audio-tagging-models/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19.tar.bz2",
         "84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3",
         ("model.int8.onnx", "class_labels_indices.csv")),
+    "speakers": (           # WeSpeaker CAM++, to tell voices apart
+        "speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx",
+        "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833", None),
     "european": (           # NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0
         "asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
         "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
@@ -99,7 +102,8 @@ PARTS = {
         "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
         ("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")),
 }
-DOWNLOAD_MB = {"european": 535, "world": 685}
+MB = {"engine": 27, "voice": 1, "sounds": 19, "speakers": 29, "european": 488, "world": 639}
+EVERYONE = ("voice", "sounds", "speakers")
 LANGUAGES = ("european", "world")
 OLD = ("english", "any")    # models from version 0.2, still used until replaced
 
@@ -125,22 +129,31 @@ def part(name, file=""):
     return os.path.join(folder(), name, file) if file else os.path.join(folder(), name)
 
 
+def missing(language):
+    """What is not there yet for this language."""
+    out = [] if os.path.isdir(_engine_dir()) else ["engine"]
+    return out + [name for name in EVERYONE + (language,) if not os.path.isdir(part(name))]
+
+
+def megabytes(language):
+    return sum(MB[name] for name in missing(language))
+
+
+def can_tell_voices():
+    return os.path.isdir(part("speakers"))
+
+
 def installed():
     """The languages Claude can hear right now, for this Python."""
     if not all(os.path.isdir(p) for p in (_engine_dir(), part("voice"), part("sounds"))):
         return []
-    return [name for name in LANGUAGES + OLD if os.path.isdir(part(name))]
+    return ([name for name in LANGUAGES if os.path.isdir(part(name))]
+            or [name for name in OLD if os.path.isdir(part(name))])
 
 
 def chosen():
-    """The language model in use: the one installed last."""
-    have = installed()
-    try:
-        with open(os.path.join(folder(), "choice")) as file:
-            name = file.read().strip()
-    except OSError:
-        name = ""
-    return name if name in have else have[0] if have else None
+    """The first model there is, or None when Claude can't hear yet."""
+    return (installed() or [None])[0]
 
 
 def python():
@@ -217,11 +230,11 @@ def _put(source, name):
 
 def install(language, say=print, progress=lambda percent: None):
     """Fetch whatever is missing. Safe to run again after a failure."""
-    done = [0, -1]
+    done, total = [0, -1], max(1, megabytes(language))
 
     def count(size):
         done[0] += size
-        percent = min(99, done[0] // (DOWNLOAD_MB[language] * 10000))
+        percent = min(99, done[0] // (total * 10000))
         if percent != done[1]:
             done[1] = percent
             progress(percent)
@@ -245,7 +258,7 @@ def install(language, say=print, progress=lambda percent: None):
                 with zipfile.ZipFile(file) as wheel:
                     wheel.extractall(made)
             _put(made, os.path.basename(_engine_dir()))
-        for name in ("voice", "sounds", language):
+        for name in EVERYONE + (language,):
             if os.path.isdir(part(name)):
                 continue
             path, digest, wanted = PARTS[name]
@@ -258,8 +271,6 @@ def install(language, say=print, progress=lambda percent: None):
                 os.mkdir(made)
                 os.replace(file, os.path.join(made, os.path.basename(path)))
             _put(made, name)
-    with open(os.path.join(folder(), "choice"), "w") as file:
-        file.write(language)
     with open(os.path.join(folder(), "python"), "w") as file:
         file.write(sys.executable)
     for name in OLD:

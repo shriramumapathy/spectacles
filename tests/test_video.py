@@ -117,7 +117,7 @@ class Installer(unittest.TestCase):
 class Telling(unittest.TestCase):
     def test_long_speech_arrives_in_short_lines(self):
         watcher = daemon.Watcher("video", 15, True)
-        watcher.heard = [(i, "word " * 20, False) for i in range(20)]
+        watcher.heard = [(i, "word " * 20, False, "A") for i in range(20)]
         watcher.noises = ["music", "laughter"]
         said = watcher._heard_lines(0)
         self.assertEqual(said[-1], "sounds: music, laughter")

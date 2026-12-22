@@ -19,14 +19,16 @@ import sys
 import time
 from collections import deque
 
-from . import SLUG, film, hearing, png, runtime, snap, ui
+from . import SLUG, film, hearing, png, runtime, settings, snap, ui
 from .detect import Detector, describe
 from .film import Reel
+from .record import Record
 from .repeats import Memory
 from .sources import Cancelled, SourceError, open_source
 from .xlib import Cairo, Display, Missing
 
 TICK = 0.4
+FILM_TICK = 0.25    # a little faster for film, so that quick cuts are seen
 KEEP_FRAMES = 12
 LONELY = 300        # seconds without Claude before the watcher gives up
 UNSEEN = 60         # direct mode: seconds before sending another frame if the last went unopened
@@ -44,6 +46,14 @@ MODES = {
 }
 EVERY = {"interval": 30.0, "video": 15.0}
 STRIP_EVERY = {"quiet": 20.0, "narrate": 15.0}  # when motion turns another mode into film
+# How closely to look at film. pace: times the usual gap. stills: most in a strip, and in one
+# with many cuts. rush: least seconds between strips when the cuts come fast.
+DETAIL = {
+    "low": {"pace": 2.0, "stills": (4, 6), "rush": None},
+    "normal": {"pace": 1.0, "stills": (6, 9), "rush": 6.0},
+    "high": {"pace": 0.5, "stills": (9, 9), "rush": 3.0},
+}
+MANY_CUTS = 6
 URGENT = 6.0            # seconds per strip just after the user asked for something
 URGENT_FOR = 60.0
 HEARD_EVERY = 15        # seconds between batches of speech when there is no picture to go with it
@@ -56,7 +66,14 @@ MOTION_SHARE, MOTION_SPAN, MOTION_ON, MOTION_OFF = 0.12, 8.0, 0.6, 0.15
 
 class Watcher:
     def __init__(self, mode, every, sound=False):
-        self.mode, self.every, self.sound = mode, every, sound
+        self.mode, self.every, self.sound = mode, every, sound      # every is None unless the user asked
+        self.settings = settings.load()
+        self.record = None              # opened with the first thing worth keeping
+        self.title, self.title_since, self.title_next = "", 0.0, ("", 0)
+        self.title_checked = 0.0
+        self.news = []                  # facts for the helper from the program itself
+        self.greeted = False
+        self.waiting_for_ears = False
         self.running, self.paused = True, False
         self.looks = 0
         self.frame = self.source = self.server = None
@@ -272,8 +289,10 @@ class Watcher:
         while self.running:
             now = time.monotonic()
             if now >= next_tick:
-                next_tick = now + TICK
                 self._tick(now)
+                took = time.monotonic() - now
+                pace = FILM_TICK if (self.rolling or self.mode == "video") and took < 0.08 else TICK
+                next_tick = now + pace
             fds = [self.display.fd, self.server] + self.clients
             fds += [f for f in (self.listener, self.helper, self.ears and self.ears.stdout,
                                 self.setup and self.setup.stdout) if f]
@@ -330,6 +349,7 @@ class Watcher:
         if got is None:
             return
         raw, steady = got
+        self._read_title(now)
         if self.mode != "video":
             self.detector.feed(now, steady)
             self._notice_motion(now)
@@ -367,13 +387,50 @@ class Watcher:
         return self.helper is not None
 
     def _period(self, now):
-        period = self.every if self.mode in EVERY else STRIP_EVERY[self.mode]
+        detail = DETAIL[self.settings["detail"]]
+        period = self.every or (EVERY.get(self.mode) or STRIP_EVERY[self.mode]) * detail["pace"]
+        if self.reel.cuts >= MANY_CUTS and detail["rush"] and not self.every:
+            period = min(period, detail["rush"])
         return min(period, URGENT) if now < self.urgent else period
+
+    def _read_title(self, now):
+        """A new title on the window the user picked usually means another video."""
+        if not self.target or self.settings["titles"] != "on" or now - self.title_checked < 0.8:
+            return
+        self.title_checked = now
+        title = self.display.title(self.target)
+        seen = self.title_next[1] + 1 if title == self.title_next[0] else 1
+        self.title_next = (title, seen)
+        if not title or title == self.title or seen < 2:       # it has to stay for a moment
+            return
+        first, self.title, self.title_since = not self.title, title, time.time()
+        if first:
+            self.news.append(f"window title: \u201c{title}\u201d")
+        elif self.rolling or self.mode == "video":
+            self.news.append(f"The window title changed, so this may be another video: \u201c{title}\u201d")
+            self.memory.forget()
+            self.loop_told = False
+            if self.ears:
+                try:
+                    self.ears.stdin.write(b"n")
+                    self.ears.stdin.flush()
+                except OSError:
+                    pass
+        else:
+            return
+        self._keep("title", text=title)
+
+    def _keep(self, kind, **data):
+        """Add to the timeline."""
+        if self.record is None:
+            self.record = Record(self.owner, self.settings["record"])
+            self.record.add("start", at=min(data.get("at") or time.time(), time.time()) - 0.01, text=f"{self.mode} mode, {'with' if self.sound else 'without'} sound")
+        self.record.add(kind, **data)
 
     def _stills(self, now, raw):
         """Something that mostly holds still: look when it changes."""
         if self.mode == "interval":
-            if self.last_sent is None or now - self.last_sent >= self.every or self.briefs:
+            if self.last_sent is None or now - self.last_sent >= (self.every or EVERY["interval"]) or self.briefs:
                 if self.looks and not self.detector.differs():
                     self.last_sent = now
                     self._hand(now, [f"look skipped ({self._clock()}): the box is exactly as it was at "
@@ -396,7 +453,9 @@ class Watcher:
             self.reel.shots.clear()     # paused, or a still picture
             self.last_sent = now
             return self._hand_heard(now)
-        shots = film.choose(self.reel.shots)
+        few, many = DETAIL[self.settings["detail"]]["stills"]
+        begun = self.reel.shots[0][0]
+        shots = film.choose(self.reel.shots, many if self.reel.cuts >= MANY_CUTS else few)
         if not self.briefs and self.memory.looped(shots):
             self.reel.drop()
             self.last_sent = now
@@ -420,7 +479,9 @@ class Watcher:
             what = "video, 1 still, the picture barely moved"
         else:
             stamps = ", ".join(self._clock(t)[3:] for t in times)
-            what = f"video, {len(times)} stills in reading order, taken at {stamps} (minutes:seconds)"
+            what = (f"video from {self._clock(begun)[3:]} to {self._clock()[3:]}, {len(times)} stills in reading "
+                    f"order, taken at {stamps} (minutes:seconds)")
+        self._keep("stills", at=times[0], times=times, look=self.looks, picture=path)
         self._hand(now, self._heard_lines(now) + [f"look {self.looks} ({self._clock()}): {what}"], [path])
 
     # looks
@@ -483,6 +544,7 @@ class Watcher:
                 box = ui.clamp((x - pad, y - pad, w + 2 * pad, h + 2 * pad), (0, 0, self.width, self.height))
                 paths.append(self._save(f"{self.looks:04d}-close.png", png.crop(raw, self.width, box),
                                         box[2], box[3]))
+        self._keep("stills", times=[time.time()], look=self.looks, picture=paths[0])
         self._prune()
         self.frame.update(looks=self.looks)
         self._hand(now, self._heard_lines(now) + [f"look {self.looks} ({self._clock()}): {what}"], paths)
@@ -498,7 +560,11 @@ class Watcher:
 
     def _hand(self, now, lines, pictures=()):
         briefs, self.briefs = self.briefs, []
-        lines = [f"from the user: {b}" for b in briefs] + list(lines)
+        news, self.news = self.news, []
+        if not self.direct and not self.greeted:
+            self.greeted = True
+            news.insert(0, f"Sound is {'on' if self.sound else 'off'}.")
+        lines = [f"from the user: {b}" for b in briefs] + [f"note: {n}" for n in news] + list(lines)
         if self.direct:
             if pictures:
                 self.unseen = (self.looks, now)
@@ -517,7 +583,7 @@ class Watcher:
 
     def _hand_heard(self, now):
         lines = self._heard_lines(now, fresh_only=True)
-        if lines or self.briefs:
+        if lines or self.briefs or (self.news and self.helper):
             self._hand(now, lines)
 
     def _heard_lines(self, now, fresh_only=False):
@@ -526,10 +592,10 @@ class Watcher:
         heard, self.heard = self.heard, []
         noises, self.noises = self.noises, []
         lines, line = [], ""
-        for at, words, before in heard:
+        for at, words, before, voice in heard:
             if before and fresh_only:
                 continue
-            piece = f"{self._clock(at)[3:]} \u201c{words}\u201d"
+            piece = self._quote(at, words, voice)
             if line and len(line) + len(piece) > LINE:
                 lines.append(f"heard: {line}")
                 line = ""
@@ -539,6 +605,9 @@ class Watcher:
         if noises and (lines or not fresh_only):
             lines.append(f"sounds: {', '.join(noises[:6])}")
         return lines
+
+    def _quote(self, at, words, voice):
+        return f"{self._clock(at)[3:]} {'voice ' + voice + ' ' if voice else ''}\u201c{words}\u201d"
 
     # who is connected
 
@@ -593,6 +662,7 @@ class Watcher:
         if not text:
             return
         self.remarks.append((time.time(), text))
+        self._keep("remark", text=text)
         self.frame.say(text)
         line = f"remark ({self._clock()}): {text}"
         if not self._say(line):
@@ -600,6 +670,7 @@ class Watcher:
 
     def _asked(self, question):
         """The user typed on the frame."""
+        self._keep("asked", text=question)
         lines = [f"asked on the frame: \u201c{question}\u201d"] + self._context()
         if self.listener and all(self._say(line) for line in lines):
             self.awaiting = True
@@ -624,17 +695,21 @@ class Watcher:
         path = self._snapshot()
         if path:
             lines.append(f"The box right now: {path}")
+        if self.title:
+            lines.append(f"Window title since {self._clock(self.title_since)}: \u201c{self.title}\u201d")
         since = time.time() - 90
         said, size = [], 0
-        for at, words in reversed(self.log):
+        for at, words, voice in reversed(self.log):
             size += len(words) + 10
             if at < since or size > 1800:
                 break
-            said.append(f"{self._clock(at)[3:]} \u201c{words}\u201d")
+            said.append(self._quote(at, words, voice))
         if said:
             lines.append("Heard in the last minute or so: " + " ".join(reversed(said)))
         elif not self.sound:
             lines.append("Sound is off, so nothing was heard.")
+        if self.record and self.record.on:
+            lines.append("For anything earlier, or in detail, the record command prints the whole timeline.")
         # They may be replaying something on purpose, so nothing counts as a repeat any more.
         self.memory.forget()
         self.loop_told = False
@@ -709,12 +784,19 @@ class Watcher:
         for note in notes:
             kind = note.get("kind")
             if kind == "said":
-                self.log.append((note["at"], note["text"]))
-                self.heard.append((note["at"], note["text"], self.memory.heard_before(note["at"], note["text"])))
+                at, text, voice = note["at"], note["text"], note.get("voice", "")
+                self.log.append((at, text, voice))
+                self._keep("heard", at=at, text=text, voice=voice)
+                self.heard.append((at, text, self.memory.heard_before(at, text), voice))
+            elif kind == "listening":
+                if self.waiting_for_ears:
+                    self.waiting_for_ears = False
+                    self.news.append("Sound is on now, so you also get what is said.")
             elif kind == "sounds":
+                self._keep("sounds", at=note["at"], text=", ".join(note["names"]))
                 self.noises += [n for n in note["names"] if n not in self.noises]
             elif kind == "skipped":
-                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)", False))
+                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)", False, ""))
             elif kind == "failed":
                 return self._deaf(note.get("why", "unknown reason."))
 
@@ -722,6 +804,7 @@ class Watcher:
         self.sound = False
         self._tune()
         self.frame.set_sound(False)
+        self.news.append("Sound is off now.")
         self._say(f"hearing stopped: {why} Watching goes on without sound.")
 
     def _install(self, language):
@@ -742,10 +825,9 @@ class Watcher:
             self.setup = None
             self.frame.set_note("")
             if note.get("kind") == "done":
-                self.sound = True
+                self.sound = self.waiting_for_ears = True
                 self._show()
                 self._say("hearing ready: sound is set up and on")
-                self.briefs.append("Sound is on now, so you also get what is said.")
             else:
                 self._say(f"hearing setup failed: {note.get('why')} Watching goes on without sound.")
             return
@@ -790,7 +872,11 @@ class Watcher:
             self._remark(request.get("remark") or "")
             self._show()
             return None
+        if do == "settings":
+            return self._new_settings()
         if do == "owner":
+            if self.owner != request.get("session"):
+                self.record = None
             self.owner = request.get("session")
             return {"ok": True}
         if do == "seen":
@@ -812,6 +898,13 @@ class Watcher:
             self.urgent = now + URGENT_FOR
             self.memory.forget()
             return {"ok": True, "done": "Passed on to the watcher."}
+        if do == "forget":
+            self.record = None
+            return {"ok": True}
+        if do == "bye":         # the Claude session ended
+            if request.get("session") and request["session"] == self.owner:
+                self.stop("the Claude session ended")
+            return {"ok": True}
         if do == "stop":
             self.stop(request.get("reason") or "stopped")
             return {"ok": True, "looks": self.looks}
@@ -834,10 +927,12 @@ class Watcher:
 
     def _set(self, request):
         mode = request.get("mode") or self.mode
-        if request.get("sound") is not None:
-            self.sound = bool(request["sound"])
+        if request.get("sound") is not None and bool(request["sound"]) != self.sound:
+            self.sound = self.waiting_for_ears = bool(request["sound"])
+            if not self.sound:
+                self.news.append("Sound is off now.")
         if mode in MODES:
-            self.every = request.get("every") or (self.every if mode == self.mode else EVERY.get(mode, self.every))
+            self.every = request.get("every") or (self.every if mode == self.mode else None)
             self.last_sent = None if mode == "interval" else self.last_sent
             if mode != self.mode:
                 self.mode = mode
@@ -852,8 +947,19 @@ class Watcher:
             self._show()
         return self._status()
 
+    def _new_settings(self):
+        old, self.settings = self.settings, settings.load()
+        if old["record"] != self.settings["record"]:
+            self.record = None
+        if any(old[k] != self.settings[k] for k in ("voices", "mixups", "speech", "language")) and self.ears:
+            self._end(self.ears)
+            self.ears = None
+            self._tune()
+        return {"ok": True}
+
     def _status(self):
-        return {"ok": True, "state": self.frame.state, "mode": self.mode, "every": self.every,
+        return {"ok": True, "state": self.frame.state, "mode": self.mode, "every": self.every or EVERY.get(self.mode, 0) * (
+                    DETAIL[self.settings["detail"]]["pace"] if self.mode == "video" else 1),
                 "sound": self.sound, "looks": self.looks, "width": self.width, "height": self.height}
 
     # teardown
@@ -863,9 +969,24 @@ class Watcher:
         self._cleanup("the display went away")
         os._exit(1)
 
+    def _keep_the_rest(self):
+        """What came after the last strip goes on record, though Claude never got it live."""
+        if self.paused or not self.reel or not self.record.on or not self.reel.moved():
+            return
+        try:
+            shots = film.choose(self.reel.shots, DETAIL[self.settings["detail"]]["stills"][1])
+            times, pixels, width, height = self.reel.cut(self.steady, shots)
+            path = self._save("last.png", pixels, width, height)
+            self.record.add("stills", at=times[0], times=times, look=self.looks + 1, picture=path)
+        except (OSError, TypeError):
+            pass
+
     def _cleanup(self, reason):
         self.running = False
         self._tune()
+        if self.record:
+            self._keep_the_rest()
+            self.record.add("stop", text=reason)
         if self.setup:
             self.setup.terminate()
             try:
@@ -907,6 +1028,7 @@ def serve(mode, every, sound, tell):
     try:
         watcher.open()
         tell({"ready": True, "width": watcher.width, "height": watcher.height,
+              "every": watcher._status()["every"],
               "follows": f" The box follows the {watcher.kind}." if watcher.target else ""})
         told = True
         watcher.run()

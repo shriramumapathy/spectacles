@@ -10,7 +10,7 @@ ALIKE = 9.0             # average difference below which two moments are the sam
 DRIFT = 0.9             # seconds of slack between the two passes
 APART = 4.0             # a repeat must be at least this much later
 FEWEST = 3              # different pictures needed before calling it a loop
-REMEMBER = 1500         # moments, about ten minutes
+REMEMBER = 2400         # moments, ten minutes or more
 
 
 def _words(text):

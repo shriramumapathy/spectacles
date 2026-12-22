@@ -13,11 +13,13 @@ import sys
 import threading
 import time
 
-from . import NAME, hearing
+from . import NAME, hearing, settings
+from .speech import Speech
 from .xlib import Missing, _load
 
 RATE = 16000
 CHUNK = RATE // 10
+NEW = object()          # marks the start of another video in the queue
 LONGEST = 12            # seconds of unbroken speech before it is cut
 SOUND_SPAN = 5          # seconds per guess at music, laughter and so on
 SOUND_SURE = 0.35
@@ -84,7 +86,7 @@ class PulseSource:
 class Listener:
     """Feeds sound in, reports words and sounds."""
 
-    def __init__(self, language, report=hearing.report):
+    def __init__(self, have, choices, report=hearing.report):
         self.report = report
         so = hearing.engine()
         part = hearing.part
@@ -97,23 +99,7 @@ class Listener:
         vad.sample_rate = RATE
         self.vad = so.VoiceActivityDetector(vad, buffer_size_in_seconds=60)
         self.window = vad.silero_vad.window_size
-        if language == "english":
-            self.words = so.OfflineRecognizer.from_moonshine(
-                preprocessor=part("english", "preprocess.onnx"), encoder=part("english", "encode.int8.onnx"),
-                uncached_decoder=part("english", "uncached_decode.int8.onnx"),
-                cached_decoder=part("english", "cached_decode.int8.onnx"),
-                tokens=part("english", "tokens.txt"), num_threads=1)
-        elif language == "european":
-            self.words = so.OfflineRecognizer.from_transducer(
-                encoder=part("european", "encoder.int8.onnx"), decoder=part("european", "decoder.int8.onnx"),
-                joiner=part("european", "joiner.int8.onnx"), tokens=part("european", "tokens.txt"),
-                model_type="nemo_transducer", num_threads=2)
-        else:
-            size = "small" if language == "world" else "base"
-            self.words = so.OfflineRecognizer.from_whisper(
-                encoder=part(language, f"{size}-encoder.int8.onnx"),
-                decoder=part(language, f"{size}-decoder.int8.onnx"),
-                tokens=part(language, f"{size}-tokens.txt"), num_threads=2)
+        self.speech = Speech(so, have, choices, lambda line: report("said", **line))
         self.tagger = so.AudioTagging(so.AudioTaggingConfig(
             model=so.AudioTaggingModelConfig(ced=part("sounds", "model.int8.onnx"), num_threads=1,
                                              provider="cpu"),
@@ -137,13 +123,8 @@ class Listener:
         while not self.vad.empty():
             segment = self.vad.front
             samples, start = segment.samples, segment.start
-            stream = self.words.create_stream()
-            stream.accept_waveform(RATE, samples)
             self.vad.pop()
-            self.words.decode_stream(stream)
-            text = " ".join(stream.result.text.split())
-            if any(c.isalnum() for c in text):
-                self.report("said", at=now - (self.fed - start) / RATE, text=text)
+            self.speech.take(now - (self.fed - start) / RATE, samples)
 
     def _sounds(self, now):
         span, self.span = self.span, []
@@ -157,10 +138,10 @@ class Listener:
             self.report("sounds", at=now - SOUND_SPAN, names=names[:3])
 
 
-def _leave_with_parent():
-    """The watcher holds our stdin open. When it goes, so do we."""
+def _leave_with_parent(chunks):
+    """The watcher holds our stdin open. When it goes, so do we. One byte means a new video."""
     while sys.stdin.buffer.read(1):
-        pass
+        chunks.put(NEW)
     os._exit(0)
 
 
@@ -179,10 +160,11 @@ def _capture(source, chunks):
         chunks.put((None, str(error)))
 
 
-def listen(language):
-    threading.Thread(target=_leave_with_parent, daemon=True).start()
+def listen(have):
+    chunks = queue.Queue()
+    threading.Thread(target=_leave_with_parent, args=(chunks,), daemon=True).start()
     try:
-        listener = Listener(language)
+        listener = Listener(have, settings.load())
         source = PulseSource()
     except (hearing.HearingError, Missing) as error:
         hearing.report("failed", why=str(error))
@@ -191,16 +173,20 @@ def listen(language):
         hearing.report("failed", why=f"The speech engine did not start ({error}).")
         return 1
     hearing.report("listening")
-    chunks = queue.Queue()
     threading.Thread(target=_capture, args=(source, chunks), daemon=True).start()
     while True:
-        at, chunk = chunks.get()
+        got = chunks.get()
+        if got is NEW:
+            listener.speech.new_video()
+            continue
+        at, chunk = got
         if at is None:
             hearing.report("failed", why=chunk)
             return 1
         if chunks.qsize() > 600:    # a minute behind: skip ahead rather than fall further back
             while chunks.qsize() > 10:
-                chunks.get()
+                if chunks.get() is NEW:
+                    listener.speech.new_video()
             hearing.report("skipped")
             continue
         listener.feed(at, [s / 32768 for s in chunk])

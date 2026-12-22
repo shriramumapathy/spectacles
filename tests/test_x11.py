@@ -42,7 +42,8 @@ class Harness(unittest.TestCase):
             display = ":" + pipe.readline().strip()
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "CLAUDE_CODE_REMOTE")}
-        self.env.update(DISPLAY=display, XDG_RUNTIME_DIR=self.tmp.name)
+        self.env.update(DISPLAY=display, XDG_RUNTIME_DIR=self.tmp.name, XDG_CACHE_HOME=self.tmp.name + "/cache",
+                        XDG_CONFIG_HOME=self.tmp.name + "/config")
         self.addCleanup(self.watch, "stop")
         self.live = os.path.join(self.tmp.name, "spectacles", "live")
 
