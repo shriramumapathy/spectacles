@@ -266,31 +266,101 @@ def _table(watch):
     return out
 
 
-def show():
-    """Work it out, store it and return it as text."""
+def update():
+    """Count what the session behind the record used, and store it. Returns every watch counted so far."""
     try:
         with open(os.path.join(record.folder(), record.TRANSCRIPT), encoding="utf-8") as file:
             path = file.read().strip()
     except OSError:
         path = ""
+    return _store(measure(path) if path.endswith(".jsonl") else [])
+
+
+def _clock(at):
+    return time.strftime("%H:%M", time.localtime(at))
+
+
+def _breakdown(watch):
+    return [f"The watch from {_clock(watch['start'])}, counted up to {_clock(watch['end'])}. The answer being written "
+            "now is not in it yet.", ""] + _table(watch)
+
+
+def show():
+    """The last watch, by task and model."""
     if not os.path.isdir(record.folder()):
         return ("There is no token breakdown. It is kept with the record of a watch, and there is none: nothing was "
                 "watched in this session, the record was deleted, or keeping one is turned off.")
-    kept = _store(measure(path) if path.endswith(".jsonl") else [])
+    kept = update()
     if not kept:
         return "The token counts could not be found in Claude Code's own files."
+    return "\n".join(_breakdown(kept[-1]))
 
-    def clock(at):
-        return time.strftime("%H:%M", time.localtime(at))
-    *before, last = kept
-    out = [f"The watch from {clock(last['start'])}, counted up to {clock(last['end'])}. The answer being written now "
-           "is not in it yet.", ""] + _table(last)
-    if before:
-        out += ["", "Earlier watches on record:"]
-        for watch in before:
-            rows = list(watch["rows"].values())
-            priced = all(row["cost"] is not None for row in rows)
-            out.append(f"- {time.strftime('%d %B', time.localtime(watch['start']))}, {clock(watch['start'])}: "
-                       f"{sum(map(_tokens, rows)):,} tokens"
-                       + (f", about ${_total(rows, 'cost'):.2f}" if priced else ""))
+
+def _watches(counted):
+    """Every watch still on record, oldest first, each with its counts if there are any."""
+    out = []
+    for entry in record.entries():
+        kind = entry["kind"]
+        if kind == "start":
+            cost = next((w for w in reversed(counted) if w["start"] <= entry["at"]), None)
+            if out and cost and out[-1]["cost"] is cost:
+                if not out[-1]["stopped"]:
+                    continue            # the same watch, with a new record
+                cost = None             # another one, that could not be counted
+            out.append({"start": entry["at"], "end": entry["at"], "mode": entry["text"], "titles": [], "looks": 0,
+                        "lines": 0, "stopped": False, "cost": cost})
+        if not out:
+            continue            # its beginning is already gone
+        watch = out[-1]
+        watch["end"] = max(watch["end"], entry["at"])
+        if kind == "title" and entry["text"] not in watch["titles"]:
+            watch["titles"].append(entry["text"])
+        watch["looks"] += kind == "stills" and not entry.get("burst")
+        watch["lines"] += kind == "heard"
+        watch["stopped"] = watch["stopped"] or kind == "stop"
+    return out
+
+
+def _what(watch):
+    if not watch["titles"]:
+        return f"A box ({watch['mode']})"
+    title, more = " ".join(watch["titles"][0].replace("|", "/").split()), len(watch["titles"]) - 1
+    return (title[:57] + "..." if len(title) > 60 else title) + (f", and {more} more" if more else "")
+
+
+def _length(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m {seconds:02d}s"
+
+
+def history(number=None, keep="session"):
+    """Every watch still on record with what it cost, newest first. Or all about one of them."""
+    watches = _watches(update()) if os.path.isdir(record.folder()) else []
+    if not watches:
+        return ("No watches are on record. Nothing was watched in this session, the record was deleted, or keeping one "
+                f"is turned off. The record setting is {keep}.")
+    watches.reverse()
+    if number is not None:
+        if not 1 <= number <= len(watches):
+            return f"There is no watch {number}. The numbers go from 1, the newest, to {len(watches)}."
+        watch = watches[number - 1]
+        out = [f"{_what(watch)}, {time.strftime('%A %d %B', time.localtime(watch['start']))}", ""]
+        return "\n".join(out + (_breakdown(watch["cost"]) if watch["cost"] else ["Its tokens could not be counted."]))
+    out = ["| # | When | What | Length | Looks | Lines heard | Tokens | Cost |", "| - | - | - | - | - | - | - | - |"]
+    tokens, dollars, partly = 0, 0.0, False
+    for i, watch in enumerate(watches, 1):
+        rows = list(watch["cost"]["rows"].values()) if watch["cost"] else []
+        used = sum(map(_tokens, rows))
+        priced = bool(rows) and all(row["cost"] is not None for row in rows)
+        cost = _total(rows, "cost") if priced else 0
+        tokens, dollars, partly = tokens + used, dollars + cost, partly or not priced
+        out.append(f"| {i} | {time.strftime('%d %b, %H:%M', time.localtime(watch['start']))} | {_what(watch)} | "
+                   f"{_length(watch['end'] - watch['start'])}{'' if watch['stopped'] else ' so far'} | {watch['looks']} | "
+                   f"{watch['lines']} | {f'{used:,}' if rows else 'not known'} | "
+                   f"{f'${cost:.2f}' if priced else 'not known'} |")
+    out += ["", f"Total: {tokens:,} tokens, about ${dollars:.2f} at API prices"
+                + (", without the ones not known" if partly else "") + ". A Claude plan doesn't charge per token. It "
+                "counts toward the plan's limits instead. Questions asked after a watch are included.",
+            f"The record setting is {keep}, so " + ("these go when this Claude session ends." if keep not in record.KEEP
+                                                    else f"each is kept for a {keep}.")]
     return "\n".join(out)

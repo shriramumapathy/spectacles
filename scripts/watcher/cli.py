@@ -187,6 +187,11 @@ def run_record(args):
     return 0
 
 
+def run_history(args):
+    print(usage.history(args.number, settings.load()["record"]))
+    return 0
+
+
 def run_usage(_args):
     print(usage.show())
     return 0
@@ -329,6 +334,9 @@ def main(argv=None):
     p.set_defaults(run=run_record)
     p = sub.add_parser("usage", help="tokens used by the last watch, by task and model")
     p.set_defaults(run=run_usage)
+    p = sub.add_parser("history", help="every watch still on record, with its tokens, or one of them in detail")
+    p.add_argument("number", type=int, nargs="?")
+    p.set_defaults(run=run_history)
     p = sub.add_parser("settings", help="show or change settings: settings NAME VALUE ...")
     p.add_argument("change", nargs="*")
     p.set_defaults(run=run_settings)

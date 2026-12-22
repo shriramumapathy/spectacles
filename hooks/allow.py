@@ -23,7 +23,7 @@ from watcher import record, runtime  # noqa: E402
 SCRIPT = os.path.join(ROOT, "scripts", "watch.py")
 COMMAND = re.compile(
     r'python3 "?' + re.escape(SCRIPT) + r'"? '
-    r"(?:events(?: --looks)?|stop|pause|resume|status|look|usage|personas|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?"
+    r"(?:events(?: --looks)?|stop|pause|resume|status|look|usage|history(?: [0-9]{1,3})?|personas|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?"
     r"| --persona [a-z]{2,12})+"
     r"|record(?: --(?:from|to) [0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?){0,2}|record delete"
     r"|settings(?: (?:detail|model|voices|mixups|usage|speech|persona|chat) [a-z]{2,12})*"

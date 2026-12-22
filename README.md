@@ -118,7 +118,7 @@ Run `/spectacles:settings` to see and change them, or just ask, for example "loo
 | `detail` | low, **normal**, high | How closely Claude looks at video. High catches more cuts and uses up to about three times the tokens. Low uses about half. |
 | `voices` | on, **off** | Experimental: tell voices apart |
 | `mixups` | **on**, off | Catch lines written in the wrong alphabet, and redo or drop them |
-| `usage` | **on**, off | Show what a watch cost in tokens when it ends |
+| `usage` | on, **off** | Show what a watch cost in tokens every time one ends. Off, you see it only when you ask |
 | `speech` | **default**, or a folder | The built-in speech model, or one of your own, see above |
 | `titles` | **on**, off | Read the title of the window you picked, to notice a new video and get names right |
 
@@ -146,11 +146,13 @@ They live in `~/.config/spectacles/settings.json`.
 
 A helper agent does the looking, so your main conversation spends tokens only on remarks and your questions. The helper runs on Claude Sonnet, whatever model your conversation uses. The `model` setting changes that. When you ask for a rundown afterwards, your main conversation opens the pictures itself. Each picture the helper gets uses tokens like any other image, whether or not it says something. A calm box costs little. A video sends a strip about every 15 to 20 seconds, or up to 240 an hour, and more often while the cuts come fast. A long film uses a lot of tokens, so ask for a longer gap, such as "every 30 seconds", if that matters to you. Blinking cursors, spinners and clocks with seconds are ignored. A smaller box is cheaper and easier for Claude to read.
 
-**See the numbers.** When a watch ends, Claude shows a table of the tokens it used: by task, such as watching, making remarks or answering you, and by model, with each one's share. Ask "how many tokens was that?" to see it again, with later questions included. **Remarks in the chat cost extra.** Each one makes Claude read the whole conversation again, which can cost more than the watching itself. That is why remarks on a video stay beside the box. If you set `chat` to on, start in a fresh conversation. The commentator also costs more than the others, because it looks more often.
+**See the numbers when you want them.** `/spectacles:history` lists every watch still on record: when it was, what you watched, how long, and its tokens and cost. `/spectacles:history 2` breaks the second newest down by task, such as watching, making remarks or answering you, and by model. "How many tokens was that?" does the same for the last one. The list reaches as far back as the `record` setting: this session, or up to a month.
 
-Most of the tokens are input read again from the cache, which costs far less than new input, so the table shows shares of cost too. The dollar figure is an estimate at API prices from December 2026. A Claude plan doesn't charge per token.
+**Remarks in the chat cost extra.** Each one makes Claude read the whole conversation again, which can cost more than the watching itself. That is why remarks on a video stay beside the box. If you set `chat` to on, start in a fresh conversation. The commentator also costs more than the others, because it looks more often.
 
-The numbers come from the files Claude Code keeps of its own conversations. The plugin takes only the counts, stores them with the record, and deletes them with it. Set `usage` to off to leave the table out. With `record` off, there is none.
+Most of the tokens are input read again from the cache, which costs far less than new input, so the breakdown shows shares of cost too. The dollar figure is an estimate at API prices from December 2026. A Claude plan doesn't charge per token.
+
+The numbers come from the files Claude Code keeps of its own conversations. The plugin takes only the counts, stores them with the record, and deletes them with it. With `record` off, there are none. Set `usage` to on to get the full table after every watch.
 
 ## What it runs on your computer
 

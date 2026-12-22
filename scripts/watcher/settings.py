@@ -23,8 +23,8 @@ ALL = {
     "voices": ("off", ("on", "off"), "experimental: tell voices apart, as voice A, voice B and so on. Often wrong "
                                      "when music is loud"),
     "mixups": ("on", ("on", "off"), "catch lines written in the wrong alphabet, and redo or drop them"),
-    "usage": ("on", ("on", "off"),
-              "show what a watch cost in tokens, by task and model, when it ends"),
+    "usage": ("off", ("on", "off"),
+              "show what a watch cost in tokens every time one ends. Off: only when asked, or with /spectacles:history"),
     "speech": ("default", None,
                "the speech model. Default knows English and 24 other European languages. Or the full path of a folder "
                "with a sherpa-onnx speech model of your own, to try another one"),
@@ -70,7 +70,7 @@ def load():
             saved = json.load(file)
         old = saved.pop("version", 1) < VERSION
         for name, value in saved.items():
-            if old and (name, value) == ("voices", "on"):
+            if old and (name, value) in (("voices", "on"), ("usage", "on")):
                 continue            # the default of that time, and not a wish
             try:
                 _check(name, value)

@@ -100,6 +100,41 @@ class Usage(unittest.TestCase):
         self.assertFalse(os.path.exists(kept))
         self.assertIn("no token breakdown", usage.show())
 
+    def test_history_lists_what_is_on_record(self):
+        self.assertIn("No watches are on record", usage.history())
+        counted = usage.measure(self.path)[0]["start"]
+        book = record.Record("s1", "week", self.path)
+        book.add("start", at=counted + 9, text="video mode, with sound")
+        book.add("title", at=counted + 9, text="A trailer | YouTube")
+        book.add("stills", at=counted + 10, times=[counted + 10], look=1)
+        book.add("heard", at=counted + 11, text="hello")
+        self.assertIn("so far", usage.history())
+        book.add("stop", at=counted + 74, text="stopped")
+        out = usage.history(keep="week")
+        self.assertIn("| A trailer / YouTube | 1m 05s | 1 | 1 | 10,035 | $", out)
+        self.assertIn("kept for a week", out)
+        self.assertIn("| Watching, nothing to say | Sonnet 5.5 |", usage.history(1))
+        self.assertIn("There is no watch 2", usage.history(2))
+
+    def test_counts_outlive_their_session(self):
+        counted = usage.measure(self.path)[0]["start"]
+        with mock.patch.object(record.time, "time", return_value=counted + 100):
+            book = record.Record("s1", "week", self.path)
+            book.add("start", at=counted + 9, text="quiet mode")
+            book.add("stop", at=counted + 30, text="stopped")
+            record.Record("s2", "week", "/another.jsonl").add("start", at=counted + 60, text="quiet mode")
+        os.unlink(self.path)                # Claude Code tidied up
+        out = usage.history(keep="week")
+        self.assertIn("| 10,035 |", out)
+        self.assertIn("| 1 |", out.split("not known")[0].splitlines()[-1])      # the newer one, not counted
+
+    def test_a_watch_without_counts_is_still_listed(self):
+        record.Record("s1", "week").add("start", text="quiet mode, without sound")
+        self.assertIn("| A box (quiet mode, without sound) | 0m 00s so far | 0 | 0 | not known | not known |", usage.history())
+
+    def test_not_shown_unasked(self):
+        self.assertEqual(settings.ALL["usage"][0], "off")
+
     def test_unknown_model_has_no_price(self):
         self.assertIsNone(usage._price(full("sonnet 4.5")))
         self.assertIsNone(usage._price("something-else"))

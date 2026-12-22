@@ -78,7 +78,7 @@ Once they agree, run `WATCH hearing install`. It returns at once, watching goes 
 
 **`ended`**: if the user pressed Stop, reply with one short line. If not, say why it ended. The helper then reports back with its notes. Turn those into a short recap that fits what they watched: the points of a video, what broke or got done at work. If there is a record, say in a few words that you can go into detail. Leave out anything that did not happen, and skip the recap if there is nothing worth keeping. Don't start watching again on your own.
 
-If the `ended` line says `Token breakdown wanted`, run `WATCH usage` when you have the helper's notes, and close the recap with its tables as they are, under the line "Tokens used". Leave out nothing and add one sentence at most, on what used the most. If the helper doesn't report, do it anyway with your next message.
+If the `ended` line says `Token breakdown wanted`, run `WATCH usage` when you have the helper's notes, and close the recap with its tables as they are, under the line "Tokens used". Without those words, don't mention tokens or cost. Leave out nothing and add one sentence at most, on what used the most. If the helper doesn't report, do it anyway with your next message.
 
 **The monitor expired**: monitors last 30 minutes at most. Start `WATCH events` again with Monitor straight away, and don't mention it.
 
@@ -101,9 +101,10 @@ Their message may come with a fresh picture of the box and the last minute of wh
 | "who said that?", "what exactly did they say?", "give me a shot by shot rundown" | use the record, see below |
 | "watch with Opus", "use the cheapest model" | `WATCH settings model NAME`, then start the helper again with that model and the same prompt. It takes over from the old one |
 | "remember this for a week", "forget it when we are done", "don't keep a record" | `WATCH settings record month`, `week`, `day`, `session` or `off`. It holds for later watches too |
-| "look more closely", "use fewer tokens", "no token table" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
+| "look more closely", "use fewer tokens", "always show me the token table" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
 | "use another speech model", "try Whisper" | `WATCH settings speech /full/path`, a folder with a sherpa-onnx speech model that they downloaded themselves, or `default` for the built-in one. The README says which kinds work. It is untested ground, so tell them that results vary. Never download one for them without a yes |
 | "how many tokens was that?", "what did this cost?" | `WATCH usage`, also after the watch has ended |
+| "what have we watched?", "what did all of them cost?" | `WATCH history`, or `WATCH history 2` for one of them in detail |
 | "stop", "that's enough" | `WATCH stop` |
 | "watch a different spot" | `WATCH start` again, then both parts of step 3 again |
 

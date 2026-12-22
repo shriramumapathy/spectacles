@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 
 from . import SLUG, sync
@@ -73,6 +74,7 @@ class Record:
         os.chmod(folder(), 0o700)
         with open(os.path.join(folder(), "session"), "w", encoding="utf-8") as file:
             file.write(session or "")
+        self._count_tokens(transcript)
         with open(os.path.join(folder(), TRANSCRIPT), "w", encoding="utf-8") as file:
             file.write(transcript or "")
         if keep in KEEP:
@@ -80,6 +82,20 @@ class Record:
         for name in sorted(os.listdir(folder())):
             if STILL.fullmatch(name):
                 self._count(os.path.join(folder(), name))
+
+    @staticmethod
+    def _count_tokens(transcript):
+        """Before another session takes over, store what the one before it used."""
+        try:
+            with open(os.path.join(folder(), TRANSCRIPT), encoding="utf-8") as file:
+                before = file.read().strip()
+            if before and before != transcript:
+                from . import usage
+                usage.update()
+        except FileNotFoundError:
+            pass                        # no watch before this one
+        except Exception as error:      # counting must never get in the way of watching
+            print(f"tokens not counted: {error!r}", file=sys.stderr)
 
     def _drop_old(self, since):
         kept = [e for e in entries() if e["at"] >= since]
