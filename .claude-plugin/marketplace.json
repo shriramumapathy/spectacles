@@ -9,7 +9,7 @@
     {
       "name": "spectacles",
       "source": "./",
-      "description": "Draw a box on your screen and Claude watches it live, commenting in the chat on whatever you asked for, until you stop it. It can also watch a video with you and listen along. Linux."
+      "description": "Pick a video, a window or any part of your screen, and Claude watches it live with you and comments, in the tone you choose, until you stop it. It can listen along too (English in beta). Linux."
     }
   ]
 }
