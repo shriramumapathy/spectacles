@@ -11,7 +11,7 @@ import shutil
 import sys
 import time
 
-from . import SLUG, sync
+from . import SLUG, runtime, sync
 
 MOST = 500_000_000      # bytes of pictures before the oldest are dropped
 DAY = 86400
@@ -23,7 +23,7 @@ STILL = re.compile(r"[0-9]{14}-[0-9]{4,}b?\.png")
 
 def folder():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, SLUG, "record")
+    return os.path.normpath(os.path.join(base, SLUG, "record"))
 
 
 def _meta():
@@ -169,7 +169,8 @@ def wait(most=50):
     while time.monotonic() < end:
         try:
             with open(os.path.join(folder(), "finishing")) as file:
-                os.kill(int(file.read()), 0)
+                if not runtime.alive(int(file.read())):
+                    return
         except (OSError, ValueError):
             return
         time.sleep(0.3)

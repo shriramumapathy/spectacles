@@ -95,7 +95,8 @@ class Usage(unittest.TestCase):
         self.assertIn("| Watching, nothing to say | Sonnet 5.5 | 1 | 1,115 | 11% |", out)
         self.assertIn("Total: 10,035 tokens, about $", out)
         kept = os.path.join(record.folder(), record.USAGE)
-        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        if os.name == "posix":          # on Windows the profile folder keeps others out
+            self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
         record.end_session("s1", "session")
         self.assertFalse(os.path.exists(kept))
         self.assertIn("no token breakdown", usage.show())

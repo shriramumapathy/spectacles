@@ -20,6 +20,7 @@ from watcher import record, runtime, settings  # noqa: E402
 
 
 def main():
+    runtime.utf8()
     try:
         call = json.load(sys.stdin)
     except ValueError:

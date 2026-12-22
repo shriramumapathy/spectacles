@@ -32,9 +32,14 @@ def cannot_watch():
         return ("This is a cloud session. Claude is running on a remote machine that has no view of "
                 "your screen. Open Claude Code in a terminal, or a local session in the desktop app, "
                 "and run the command there.")
-    if sys.platform != "linux":
-        system = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, sys.platform)
-        return f"{NAME} runs on Linux only for now. {system} support is planned."
+    if sys.platform in ("win32", "darwin"):
+        from .desk import system
+        return system().cannot_watch()
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return ("Claude Code is running inside WSL, which cannot see the Windows desktop. Run Claude Code in Windows "
+                "itself, from PowerShell or in the desktop app, and use the command there.")
+    if not sys.platform.startswith("linux"):
+        return f"{NAME} runs on Linux, macOS and Windows, and this is {sys.platform}."
     if not os.environ.get("DISPLAY"):
         if os.environ.get("SSH_CONNECTION"):
             return ("This session is running over SSH, so Claude is on a machine that cannot see your "
@@ -94,18 +99,12 @@ def start(args):
     if is_wayland():
         python = python_for_portal()
         if not python:
-            return fail("Wayland capture needs PyGObject and GStreamer. Install them with your package "
-                        "manager (Debian and Ubuntu: python3-gi gir1.2-gst-plugins-base-1.0 "
-                        "gstreamer1.0-pipewire).")
-    read, write = os.pipe()
+            from .packages import advice
+            return fail(f"Wayland capture needs PyGObject and GStreamer. {advice('portal')}")
     command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every or 0),
-               str(int(args.sound)), str(write), args.persona or "-"]
+               str(int(args.sound)), args.persona or "-"]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:
-        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[write],
-                         start_new_session=True, cwd="/")
-    os.close(write)
-    with os.fdopen(read) as pipe:
-        line = pipe.readline()
+        line = runtime.detach(command, log)
     reply = json.loads(line) if line else {"error": f"The watcher quit early. See {log.name}"}
     if reply.get("cancelled"):
         print("CANCELLED: the user closed the picker without choosing a box. Nothing is being watched.")
@@ -127,6 +126,8 @@ def run_serve(args):
     def tell(message):
         with os.fdopen(args.fd, "w") as pipe:
             pipe.write(json.dumps(message) + "\n")
+            if args.fd == 1:        # later prints must not fail, nor land in someone else's file
+                sys.stdout = sys.stderr
     serve(args.mode, args.every or None, bool(args.sound), args.persona.strip("-"), tell)
     return 0
 
@@ -296,6 +297,7 @@ def show(reply):
 
 
 def main(argv=None):
+    runtime.utf8()
     parser = argparse.ArgumentParser(prog="watch.py", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -344,8 +346,8 @@ def main(argv=None):
     p.add_argument("mode")
     p.add_argument("every", type=float)
     p.add_argument("sound", type=int)
-    p.add_argument("fd", type=int)
     p.add_argument("persona")
+    p.add_argument("fd", type=int)
     p.set_defaults(run=run_serve)
     p = sub.add_parser("_listen")
     p.add_argument("used", type=int, nargs="?", default=0)

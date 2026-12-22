@@ -1,8 +1,8 @@
 {
   "name": "spectacles",
   "displayName": "Spectacles for Claude",
-  "version": "0.8.1",
-  "description": "Pick a video, a window or any part of your screen, and Claude watches it live with you and comments, in the tone you choose, until you stop it. It can listen along too (English in beta). Linux.",
+  "version": "0.9.0",
+  "description": "Pick a video, a window or any part of your screen, and Claude watches it live with you and comments, in the tone you choose, until you stop it. It can listen along too (English in beta). Linux, with macOS and Windows in preview.",
   "author": {
     "name": "shriramumapathy",
     "url": "https://github.com/shriramumapathy"
@@ -20,6 +20,8 @@
     "live",
     "monitor",
     "linux",
+    "macos",
+    "windows",
     "video",
     "audio"
   ],

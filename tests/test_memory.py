@@ -45,7 +45,8 @@ class Recording(Home):
         self.assertTrue(allow.verdict({"tool_name": "Read", "tool_input": {"file_path": path}}))
         self.assertIsNone(allow.verdict({"tool_name": "Read", "tool_input": {
             "file_path": record.folder() + "/../../p.png"}}))
-        self.assertEqual(os.stat(record.folder()).st_mode & 0o777, 0o700)
+        if os.name == "posix":          # on Windows the profile folder keeps others out
+            self.assertEqual(os.stat(record.folder()).st_mode & 0o777, 0o700)
 
     def test_corrected_voices(self):
         book = record.Record("mine", "session")

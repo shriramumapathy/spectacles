@@ -22,7 +22,7 @@ from watcher import record, runtime  # noqa: E402
 
 SCRIPT = os.path.join(ROOT, "scripts", "watch.py")
 COMMAND = re.compile(
-    r'python3 "?' + re.escape(SCRIPT) + r'"? '
+    r'python3 "?(?P<script>[^"\s][^"]*?)"? '
     r"(?:events(?: --looks)?|stop|pause|resume|status|look|usage|history(?: [0-9]{1,3})?|personas|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?"
     r"| --persona [a-z]{2,12})+"
     r"|record(?: --(?:from|to) [0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?){0,2}|record delete"
@@ -33,20 +33,25 @@ NEXT = "mcp__plugin_spectacles_watcher__next"
 FRAME = re.compile(r"([0-9]{4,})(-close|-now|-burst)?\.png")
 
 
+def follows_up(command):
+    found = COMMAND.fullmatch(command)
+    return bool(found) and runtime.same_path(found.group("script"), SCRIPT)
+
+
 def verdict(call):
     tool, data = call.get("tool_name"), call.get("tool_input") or {}
     if tool == "Read":
         path = data.get("file_path") or ""
         name = FRAME.fullmatch(os.path.basename(path))
-        if name and os.path.dirname(path) == runtime.frames() and not os.path.islink(path):
+        if name and runtime.same_path(os.path.dirname(path), runtime.frames()) and not os.path.islink(path):
             # Claude is opening this frame, so the watcher may send another.
             if name.group(2) != "-now":
                 runtime.ask(timeout=1, do="seen", look=int(name.group(1)))
             return "a frame from the box the user chose"
-        if (record.STILL.fullmatch(os.path.basename(path)) and os.path.dirname(path) == record.folder()
+        if (record.STILL.fullmatch(os.path.basename(path)) and runtime.same_path(os.path.dirname(path), record.folder())
                 and not os.path.islink(path)):
             return "a picture from the record of the box the user chose"
-    elif tool in ("Bash", "Monitor") and COMMAND.fullmatch((data.get("command") or "").strip()):
+    elif tool in ("Bash", "Monitor") and follows_up((data.get("command") or "").strip()):
         if re.search(r" events(?: --looks)?$", data["command"].strip()):
             # Only this session gets fresh looks added to the user's messages.
             runtime.ask(timeout=1, do="owner", session=call.get("session_id"),
@@ -58,6 +63,7 @@ def verdict(call):
 
 
 def main():
+    runtime.utf8()
     try:
         reason = verdict(json.load(sys.stdin))
     except (ValueError, OSError):

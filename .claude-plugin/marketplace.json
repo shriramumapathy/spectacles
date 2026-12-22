@@ -9,7 +9,7 @@
     {
       "name": "spectacles",
       "source": "./",
-      "description": "Pick a video, a window or any part of your screen, and Claude watches it live with you and comments, in the tone you choose, until you stop it. It can listen along too (English in beta). Linux."
+      "description": "Pick a video, a window or any part of your screen, and Claude watches it live with you and comments, in the tone you choose, until you stop it. It can listen along too (English in beta). Linux, with macOS and Windows in preview."
     }
   ]
 }

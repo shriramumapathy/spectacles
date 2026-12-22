@@ -31,12 +31,12 @@ A video is noticed by itself. It sends a strip of up to six stills about every 1
 
 ## What happens to the pictures
 
-- Only what is inside your box is ever saved or sent. To find the video and keep the box on it, the program also looks at the rest of the screen or window, in memory only. On Wayland, the desktop hands it your whole monitor.
+- Only what is inside your box is ever saved or sent. To find the video and keep the box on it, the program also looks at the rest of the screen or window, in memory only. On Wayland and macOS, the system hands it your whole monitor.
 - Your screen is compared with itself on your computer two to eight times a second. Claude gets a picture only when something has changed and settled, or on your interval.
 - Pictures that Claude looks at go to Anthropic as part of your conversation, like any image you paste. Claude Code also keeps copies on your computer, in its folder for that conversation under `~/.claude/projects`. Those stay after you stop.
 - The plugin's own files wait in a private folder that only your user account can open, in memory where your system provides it. The newest 12 files are kept, and all are deleted when watching stops.
 - The record is separate. It holds copies of the pictures Claude got and the transcript, in `~/.cache/spectacles/record`, which only your user account can open. It is deleted when the Claude session ends, unless you choose to keep it for a day, a week or a month. What is past that time goes when you next start Claude Code or a watch. If the session ends badly, it is deleted the next time you start Claude Code a day or more later. Pictures take up to 500 MB, then the oldest go. Set `record` to off to keep none.
-- If you clicked a window or a video on X11, Claude also gets that window's title, which can name the page you have open. Set `titles` to off to stop that.
+- If you clicked a window or a video (not on Wayland), Claude also gets that window's title, which can name the page you have open. Set `titles` to off to stop that.
 - Nothing is captured while paused, or while Claude is disconnected. After five minutes without Claude, watching ends.
 - The plugin itself makes no network connections, except to download the speech engine if you agree to it.
 

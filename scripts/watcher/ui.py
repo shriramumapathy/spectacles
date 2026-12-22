@@ -5,10 +5,9 @@ frame, and lose their color whenever Claude cannot see.
 """
 
 import math
-import select
 import time
 
-from . import xlib as X
+from . import desk as X
 
 HIVIS = (0.82, 1.0, 0.10)
 INK = (0.07, 0.08, 0.08)
@@ -18,9 +17,7 @@ MIN_SIDE = 48
 
 
 def scale_for(display, monitor):
-    """Desktop scale, or a guess from the monitor height when none is set."""
-    scale = display.scale()
-    return scale if scale > 1 else max(1.0, round(monitor[3] / 1200 * 2) / 2)
+    return display.scale(monitor)
 
 
 def tape(cairo, cr, x, y, w, h, pitch, phase, light):
@@ -61,14 +58,17 @@ def clamp(rect, bounds):
 class Picker:
     """Shows a still of the screen and returns the box the user cuts out of it."""
 
-    def __init__(self, display, cairo, still, monitor=None, video=None):
+    def __init__(self, display, cairo, still, monitor=None, video=None, area=None):
         """still is (raw, width, height). With monitor set (Wayland), the picker
-        is an ordinary fullscreen window there instead of covering everything."""
+        is an ordinary fullscreen window there instead of covering everything.
+        area is the part of the desktop in the still, if that is not all of it."""
         self.dp, self.cairo, self.still = display, cairo, still
         self.managed = monitor is not None
-        self.bounds = monitor or (0, 0) + display.size()
+        self.bounds = monitor or area or (0, 0) + display.size()
+        self.partial = area is not None
         self.start = self.end = self.hover = None
-        self.windows = [] if self.managed else [rect for _win, rect in display.windows()]
+        self.windows = [] if self.managed else [
+            (rect[0] - self.bounds[0], rect[1] - self.bounds[1]) + rect[2:] for _win, rect in display.windows()]
         self.video = None           # the player, in window coordinates
         if video:
             fx, fy = self.bounds[2] / still[1], self.bounds[3] / still[2]
@@ -77,45 +77,34 @@ class Picker:
 
     def run(self, timeout=180, cancelled=lambda: False):
         """Returns (box, picker_bounds) in root coordinates, or None."""
-        dp, x = self.dp, self.dp.x
+        dp = self.dp
         mask = X.MASK_KEY | X.MASK_PRESS | X.MASK_RELEASE | X.MASK_MOTION | X.MASK_EXPOSE | X.MASK_STRUCTURE
         self.win = dp.window(self.bounds, mask, override=not self.managed,
                              cursor=dp.cursor(X.CURSOR_CROSSHAIR))
         if self.managed:
             dp.make_fullscreen(self.win)
-        x.XMapRaised(dp.d, self.win)
-        x.XSync(dp.d, 0)
+        dp.map(self.win)
+        dp.sync()
         try:
             if not self.managed:
-                self._grab()
+                dp.grab_input(self.win)
             self._build()
             return self._loop(time.monotonic() + timeout, cancelled)
         finally:
-            x.XUngrabPointer(dp.d, 0)
-            x.XUngrabKeyboard(dp.d, 0)
+            dp.release_input()
             self._drop()
-            x.XDestroyWindow(dp.d, self.win)
-            x.XSync(dp.d, 0)
-
-    def _grab(self):
-        dp = self.dp
-        for _ in range(40):
-            mouse = dp.x.XGrabPointer(dp.d, self.win, 0, X.MASK_PRESS | X.MASK_RELEASE | X.MASK_MOTION,
-                                      1, 1, 0, 0, 0)
-            keys = dp.x.XGrabKeyboard(dp.d, self.win, 0, 1, 1, 0)
-            if mouse == 0 and keys == 0:
-                return
-            time.sleep(0.05)
+            dp.destroy(self.win)
+            dp.sync()
 
     def _build(self):
-        """Copy the still to the X server once, so dragging stays quick."""
-        cairo, dp = self.cairo, self.dp
+        """Copy the still to the screen server once, so dragging stays quick."""
+        cairo = self.cairo
         raw, sw, sh = self.still
         w, h = self.bounds[2], self.bounds[3]
-        self.surface = cairo.xlib_surface_create(dp.d, self.win, dp.visual, w, h)
-        self.picture = cairo.surface_create_similar(self.surface, 0x1000, w, h)
-        self.back = cairo.surface_create_similar(self.surface, 0x1000, w, h)
-        image = cairo.image_surface_create_for_data(raw, 1, sw, sh, sw * 4)
+        self.surface = cairo.window_surface(self.dp, self.win, w, h)
+        self.picture = cairo.similar(self.surface, w, h)
+        self.back = cairo.similar(self.surface, w, h)
+        image = cairo.image(raw, sw, sh)
         cr = cairo.create(self.picture)
         cairo.scale(cr, w / sw, h / sh)
         cairo.set_source_surface(cr, image, 0, 0)
@@ -132,7 +121,13 @@ class Picker:
     def _loop(self, deadline, cancelled):
         dp = self.dp
         dirty = True
+        asked, again = 0, time.monotonic() + 0.1
         while time.monotonic() < deadline and not cancelled():
+            if self.managed and asked < 5 and time.monotonic() > again:
+                # If the picker isn't full screen, the box ends up somewhere else.
+                asked, again = asked + 1, time.monotonic() + 0.4
+                dp.ask_fullscreen(self.win)
+                dp.flush()
             for event in dp.events():
                 kind, e = event.type, event.input
                 if event.any.window != self.win:
@@ -154,7 +149,7 @@ class Picker:
                     if key == X.KEY_A and e.state & X.STATE_CONTROL:
                         monitor = self.bounds
                         if not self.managed:
-                            monitor = monitor_at(dp.monitors(), e.x_root, e.y_root)
+                            monitor = clamp(monitor_at(dp.monitors(), e.x_root, e.y_root), self.bounds)
                         self.kind = "screen"
                         return monitor, self.bounds
                 elif kind == X.BUTTON_PRESS:
@@ -181,7 +176,7 @@ class Picker:
             if dirty:
                 self._draw()
                 dirty = False
-            select.select([dp.fd], [], [], 0.2)
+            dp.wait(0.2)
         return None
 
     def _window_at(self, x, y):
@@ -216,7 +211,7 @@ class Picker:
             cairo.rectangle(cr, *box)
         cairo.set_source_rgba(cr, *INK, 0.62)
         cairo.fill(cr)
-        mons = [(0, 0, w, h)] if self.managed else self.dp.monitors()
+        mons = [(0, 0, w, h)] if self.managed or self.partial else self.dp.monitors()
         if box:
             x, y, bw, bh = box
             s = scale_for(self.dp, monitor_at(mons, x, y))
@@ -239,7 +234,7 @@ class Picker:
         cairo.set_source_surface(cr, self.back, 0, 0)
         cairo.paint(cr)
         cairo.destroy(cr)
-        self.dp.x.XFlush(self.dp.d)
+        self.dp.flush()
 
     def _tape(self, cr, box, t, s):
         x, y, bw, bh = box
@@ -289,32 +284,32 @@ class Panel:
     def __init__(self, display, cairo, events, cursor=0, override=True):
         self.dp, self.cairo = display, cairo
         self.win = display.window((0, 0, 1, 1), events, override=override, cursor=cursor)
-        self.surface = cairo.xlib_surface_create(display.d, self.win, display.visual, 1, 1)
+        self.surface = cairo.window_surface(display, self.win, 1, 1)
         self.managed = not override
         self.rect = None        # where it is while it can be seen
 
     def show(self, rect):
         if self.managed:
             self.dp.place(self.win, rect)
-        self.dp.x.XMoveResizeWindow(self.dp.d, self.win, *rect)
-        self.cairo.xlib_surface_set_size(self.surface, rect[2], rect[3])
-        self.dp.x.XMapRaised(self.dp.d, self.win)
+        self.dp.move(self.win, rect)
+        self.cairo.window_resize(self.surface, rect[2], rect[3])
+        self.dp.map(self.win)
         if self.managed:        # some desktops only listen once it is there
-            self.dp.x.XMoveResizeWindow(self.dp.d, self.win, *rect)
+            self.dp.move(self.win, rect)
         self.rect = rect
 
     def hide(self):
         if self.rect:
-            self.dp.x.XUnmapWindow(self.dp.d, self.win)
+            self.dp.unmap(self.win)
             self.rect = None
 
     def lift(self):
         if self.rect:
-            self.dp.x.XRaiseWindow(self.dp.d, self.win)
+            self.dp.lift(self.win)
 
     def close(self):
         self.cairo.surface_destroy(self.surface)
-        self.dp.x.XDestroyWindow(self.dp.d, self.win)
+        self.dp.destroy(self.win)
 
 
 def wrap(cairo, cr, text, width, most):
@@ -394,8 +389,8 @@ class Frame:
 
     def _make(self, rect, events, cursor):
         win = self.dp.window(rect, events, cursor=cursor)
-        surface = self.cairo.xlib_surface_create(self.dp.d, win, self.dp.visual, rect[2], rect[3])
-        self.dp.x.XMapRaised(self.dp.d, win)
+        surface = self.cairo.window_surface(self.dp, win, rect[2], rect[3])
+        self.dp.map(win)
         return win, surface
 
     def _place_tab(self):
@@ -436,8 +431,8 @@ class Frame:
         self._measure()
         strips = []
         for rect, (_old, win, surface) in zip(self._strip_rects(), self.strips):
-            self.dp.x.XMoveResizeWindow(self.dp.d, win, *rect)
-            self.cairo.xlib_surface_set_size(surface, rect[2], rect[3])
+            self.dp.move(win, rect)
+            self.cairo.window_resize(surface, rect[2], rect[3])
             strips.append((rect, win, surface))
         self.strips = strips
         self.tab_rect = self._place_tab()
@@ -454,6 +449,8 @@ class Frame:
 
     def covered(self):
         """Parts of the box our own windows hide, relative to the box."""
+        if self.dp.unseen:      # the system leaves our windows out of every picture
+            return []
         out = []
         for rect in (self._folded_rect() if self.folded else self.tab_rect, self.caption.rect, self.ask.rect):
             if rect:
@@ -484,8 +481,8 @@ class Frame:
     def _shape(self):
         """Fit the tab window to its open or folded size."""
         x, y, w, h = self._folded_rect() if self.folded else self.tab_rect
-        self.dp.x.XMoveResizeWindow(self.dp.d, self.tab[0], x, y, w, h)
-        self.cairo.xlib_surface_set_size(self.tab[1], w, h)
+        self.dp.move(self.tab[0], (x, y, w, h))
+        self.cairo.window_resize(self.tab[1], w, h)
         self.draw()
 
     def _fold(self, now):
@@ -508,7 +505,7 @@ class Frame:
         if state != self.state:
             self.touched = time.monotonic()
             for _rect, win, _surface in self.strips:
-                (self.dp.x.XUnmapWindow if state == self.AWAY else self.dp.x.XMapRaised)(self.dp.d, win)
+                (self.dp.unmap if state == self.AWAY else self.dp.map)(win)
         self.state, self.looks, self.mode = state, looks, mode
         self.draw()
 
@@ -533,8 +530,8 @@ class Frame:
         self.draft = ""
         self.caption.hide()
         self._show_ask()
-        self.dp.x.XSync(self.dp.d, 0)
-        self.dp.x.XSetInputFocus(self.dp.d, self.ask.win, 1, 0)
+        self.dp.sync()
+        self.dp.focus(self.ask.win)
         self.context = self.context or self.dp.typing(self.ask.win)
 
     def close_ask(self):
@@ -572,7 +569,7 @@ class Frame:
             tape(self.cairo, cr, *rect, 8 * self.s, self.phase, light)
             self.cairo.destroy(cr)
         self._draw_tab(light)
-        self.dp.x.XFlush(self.dp.d)
+        self.dp.flush()
 
     def _draw_caption(self):
         if not self.caption.rect:
@@ -588,7 +585,7 @@ class Frame:
         for i, line in enumerate(self.lines):
             cairo.text(cr, 16 * s, (25 + i * 21) * s, line, WHITE)
         cairo.destroy(cr)
-        self.dp.x.XFlush(self.dp.d)
+        self.dp.flush()
 
     def _draw_ask(self):
         if not self.ask.rect:
@@ -615,7 +612,7 @@ class Frame:
         cairo.rectangle(cr, at, 12 * s, 2 * s, 20 * s)
         cairo.fill(cr)
         cairo.destroy(cr)
-        self.dp.x.XFlush(self.dp.d)
+        self.dp.flush()
 
     def _draw_tab(self, light):
         cairo, s = self.cairo, self.s
@@ -673,7 +670,7 @@ class Frame:
             if win == self.caption.win:
                 self.open_ask()
             elif win == self.ask.win:
-                self.dp.x.XSetInputFocus(self.dp.d, self.ask.win, 1, 0)
+                self.dp.focus(self.ask.win)
             elif win == self.tab[0]:
                 for left, right, action in self.buttons:
                     if left <= event.input.x < right:
@@ -691,17 +688,17 @@ class Frame:
         if now - self.raised > 2:
             self.raised = now
             for win in [strip[1] for strip in self.strips] + [self.tab[0]]:
-                self.dp.x.XRaiseWindow(self.dp.d, win)
+                self.dp.lift(win)
             self.caption.lift()
             self.ask.lift()
-            self.dp.x.XFlush(self.dp.d)
+            self.dp.flush()
 
     def close(self):
         if self.context:
-            self.dp.x.XDestroyIC(self.context)
+            self.dp.end_typing(self.context)
         self.caption.close()
         self.ask.close()
         for _rect, win, surface in self.strips + [(None,) + self.tab]:
             self.cairo.surface_destroy(surface)
-            self.dp.x.XDestroyWindow(self.dp.d, win)
-        self.dp.x.XSync(self.dp.d, 0)
+            self.dp.destroy(win)
+        self.dp.sync()
