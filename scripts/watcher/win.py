@@ -109,6 +109,7 @@ class Display:
         self.inside = None          # our window under the pointer
         self.half = ""              # the first half of a character that came in two
         self.picking = None         # the window that gets Esc and Ctrl+A from everywhere
+        self.kind = f"SpectaclesFrame{id(self)}"
         self.unseen = True          # until a window of ours turns out to be visible in captures
         self.shot = None
         self._proc = WNDPROC(self._happened)
@@ -116,7 +117,7 @@ class Display:
         instance.restype, instance.argtypes = P, [P]
         self.instance = instance(None)
         kind = WindowClass(C.sizeof(WindowClass), 0, self._proc, 0, 0, self.instance, None, None, None, None,
-                           "SpectaclesFrame", None)
+                           self.kind, None)
         if not user.RegisterClassExW(C.byref(kind)):
             raise Missing(f"Windows did not allow a window (error {C.get_last_error()}).")
 
@@ -199,7 +200,7 @@ class Display:
         ox, oy = self.origin
         x, y, w, h = rect
         # A tool window on top of the others that a click does not bring to the front.
-        win = self.user.CreateWindowExW(0x08000088, "SpectaclesFrame", NAME, 0x80000000, x + ox, y + oy,
+        win = self.user.CreateWindowExW(0x08000088, self.kind, NAME, 0x80000000, x + ox, y + oy,
                                         max(1, w), max(1, h), None, None, self.instance, None)
         if not win:
             raise Missing(f"Windows did not allow a window (error {C.get_last_error()}).")

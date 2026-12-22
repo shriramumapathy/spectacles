@@ -61,7 +61,7 @@ class Display:
             self.mode = send(string("kCFRunLoopDefaultMode"), "retain")
             self.names = {n: send(string("kCGWindow" + n), "retain")
                           for n in ("Number", "Bounds", "OwnerPID", "Layer", "Name", "Alpha")}
-        self.kind = objc.make_class("SpectaclesPanel", "NSPanel", {
+        self.kind = objc.make_class(f"SpectaclesPanel{id(self)}", "NSPanel", {
             "canBecomeKeyWindow": (C.c_bool, [], b"B@:", lambda _me: True),
             "canBecomeMainWindow": (C.c_bool, [], b"B@:", lambda _me: False)})
 
