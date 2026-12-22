@@ -12,11 +12,16 @@ CHECK = 5               # seconds of speech that are enough to tell the language
 RECHECK = 60            # seconds of speech between checks of the language
 ROOM = 3_000_000        # kB of free memory needed to keep both models loaded
 
-SAME_VOICE, NEW_VOICE = 0.50, 0.38      # likeness, from 0 to 1. In between is "probably"
-SHORT, ENOUGH = 0.8, 1.5                # seconds: too short to say, and long enough for a new voice
+SAME_VOICE = 0.33       # average likeness, from 0 to 1, at which two groups of pieces are one voice
+PERHAPS = 0.25          # likeness at which a short one is probably that voice
+PAUSE, GOES_ON = 1.2, 0.10      # after a pause shorter than this, a little more likely the same person
+EVIDENCE = 2.0          # seconds of speech before a voice gets a letter of its own
+SHORT = 0.8             # seconds: too short to say anything about the voice
+MANY = 60               # pieces that are sorted again each time
 TURNS = 2.5                             # seconds: shorter pieces are taken to be one voice
 WINDOW, STEP = 1.25, 0.25               # seconds, for finding where the voice changes
 HURRY = 10                              # seconds behind at which the extras are left out
+ONE_VOICE = 0.50                        # likeness at which a cut turns out not to be one
 CHANGE = 0.36                           # likeness of neighbouring windows below which it does
 
 
@@ -68,19 +73,31 @@ class Alphabet:
 
 
 class Voices:
-    """Gives each voice a letter, and keeps it."""
+    """Gives each voice a letter.
 
-    def __init__(self, so):
+    A short piece of speech over music says little about who is talking. So all
+    pieces are sorted into voices again whenever there is a new one, and earlier letters
+    can change."""
+
+    def __init__(self, so, used=0):
         part = hearing.part
         voice = so.SpeakerEmbeddingExtractorConfig(model=part("speakers", "wespeaker_en_voxceleb_CAM++.onnx"),
                                                    num_threads=1)
         self.maker = so.SpeakerEmbeddingExtractor(voice)
-        self.known = []         # [letter, sum of prints, weight]
-        self.next = 0
+        self.start(used)
+
+    def start(self, used):
+        """used is how many letters are taken already."""
+        self.next = used
+        self.count = 0          # pieces so far
+        self.letters = {}       # piece: its letter now
+        self.forget()
 
     def forget(self):
         """A new video brings new people. Letters go on, so no letter ever means two people."""
-        self.known = []
+        self.said = []          # [piece numbers, sum of prints, seconds]
+        self.follows = set()    # pieces that came right after the one before
+        self.ended = None       # when the last piece ended
 
     @staticmethod
     def _letter(number):
@@ -119,7 +136,7 @@ class Voices:
         while at < len(cuts):
             before = samples[cuts[at - 1]:cuts[at]]
             after = samples[cuts[at]:cuts[at + 1] if at + 1 < len(cuts) else len(samples)]
-            if self._like(self._print(before), self._print(after)) >= SAME_VOICE:
+            if self._like(self._print(before), self._print(after)) >= ONE_VOICE:
                 del cuts[at]
             else:
                 at += 1
@@ -132,30 +149,70 @@ class Voices:
         spots = range(max(0, near - 4 * piece), min(len(samples) - piece, near + 4 * piece), piece // 4)
         return min(spots, key=lambda at: sum(abs(v) for v in samples[at:at + piece:8]), default=near) + piece // 2
 
-    def who(self, samples):
-        """A letter, a letter with a question mark, or nothing when it can't be told."""
+    def add(self, at, samples):
+        """Take in a piece of speech that began at a time. Returns its number, or None if it is too short."""
         length = len(samples) / RATE
         if length < SHORT:
-            return ""
-        new = self._print(samples)
-        best, like = None, 0.0
-        for voice in self.known:
-            size = sum(v * v for v in voice[1]) ** 0.5 or 1.0
-            score = sum(a * b for a, b in zip(new, voice[1])) / size
-            if score > like:
-                best, like = voice, score
-        if best and like >= SAME_VOICE:
-            weight = min(length, 5.0)
-            best[1] = [a + b * weight for a, b in zip(best[1], new)]
-            return best[0]
-        if best and like >= NEW_VOICE:
-            return best[0] + "?"
-        if length < ENOUGH:
-            return ""
-        letter = self._letter(self.next)
-        self.next += 1
-        self.known.append([letter, [v * length for v in new]])
-        return letter
+            return None
+        self.count += 1
+        weight = min(length, 5.0)
+        follows = self.ended is not None and at - self.ended < PAUSE
+        self.said.append([[self.count], [v * weight for v in self._print(samples)], weight])
+        if follows:
+            self.follows.add(self.count)
+        self.ended = at + length
+        self._sort()
+        return self.count
+
+    def _alike(self, a, b):
+        """How alike two voices are: the average over all their pieces, so that music they share
+        does not add up. A little is added when one took off where the other stopped."""
+        score = self._like(a[1], b[1]) / (a[2] * b[2])
+        first, second = set(a[0]), set(b[0])
+        if any(n in self.follows and n - 1 in second for n in first) \
+                or any(n in self.follows and n - 1 in first for n in second):
+            score += GOES_ON / min(len(first), len(second))
+        return score
+
+    def _voices(self, said):
+        """Pieces merged into voices, the most alike first."""
+        nodes = {i: [list(u[0]), u[1], u[2]] for i, u in enumerate(said)}
+        like = {(i, j): self._alike(nodes[i], nodes[j]) for i in nodes for j in nodes if i < j}
+        while like:
+            (i, j), score = max(like.items(), key=lambda pair: pair[1])
+            if score < SAME_VOICE:
+                break
+            gone = nodes.pop(j)
+            nodes[i] = [nodes[i][0] + gone[0], [a + b for a, b in zip(nodes[i][1], gone[1])], nodes[i][2] + gone[2]]
+            like = {pair: s for pair, s in like.items() if i not in pair and j not in pair}
+            like.update({(min(i, k), max(i, k)): self._alike(nodes[i], nodes[k]) for k in nodes if k != i})
+        return list(nodes.values())
+
+    def _sort(self):
+        if len(self.said) > MANY:       # settle what is long past, to keep this quick
+            old = [v for v in self._voices(self.said[:-MANY // 2]) if v[2] >= EVIDENCE]
+            self.said = old + self.said[-MANY // 2:]
+        voices = sorted(self._voices(self.said), key=lambda v: -v[2])
+        sure, taken = [], set()
+        for pieces, total, weight in voices:
+            if weight < EVIDENCE:
+                continue
+            votes = {}
+            for n in pieces:
+                had = self.letters.get(n, "")
+                if had and not had.endswith("?") and had not in taken:
+                    votes[had] = votes.get(had, 0) + 1
+            if votes:
+                letter = max(votes, key=votes.get)
+            else:
+                letter, self.next = self._letter(self.next), self.next + 1
+            taken.add(letter)
+            sure.append((letter, [pieces, total, weight]))
+            self.letters.update((n, letter) for n in pieces)
+        for pieces, total, weight in voices:
+            if weight < EVIDENCE:       # too little to be a voice of its own
+                near = max(((self._alike([pieces, total, weight], v), letter) for letter, v in sure), default=(0, ""))
+                self.letters.update((n, near[1] + "?" if near[0] >= PERHAPS else "") for n in pieces)
 
 
 def _free_memory():
@@ -271,29 +328,32 @@ class Words:
 class Speech:
     """Everything between a stretch of speech and the lines Claude reads."""
 
-    def __init__(self, so, have, settings, say):
-        self.say = say
+    def __init__(self, so, have, settings, say, correct=lambda changed: None, used=0):
+        self.say, self.correct = say, correct
+        self.told = {}          # piece number: the letter its line went out with
         self.words = Words(so, have, settings["speech"], settings["language"])
         self.alphabet = Alphabet(settings["language"]) if settings["mixups"] == "on" else None
-        self.voices = Voices(so) if settings["voices"] == "on" and hearing.can_tell_voices() else None
+        self.voices = Voices(so, used) if settings["voices"] == "on" and hearing.can_tell_voices() else None
 
     def new_video(self):
         self.words.recheck()
         if self.voices:
             self.voices.forget()
 
-    def _turns(self, samples):
-        """Stretches by one voice each: (start, end, letter), in samples."""
+    def _turns(self, at, samples, pieces):
+        """Stretches by one voice each: (start, end, piece number), in samples."""
+        numbered = [(start, start + len(piece), self.voices.add(at + start / RATE, piece)) for start, piece in pieces]
         out = []
-        for start, piece in self.voices.split(samples):
-            end, letter = start + len(piece), self.voices.who(piece)
-            if out and (not letter or letter.rstrip("?") == out[-1][2].rstrip("?")
-                        or (letter.endswith("?") and len(piece) < ENOUGH * RATE)):
+        for start, end, number in numbered:     # letters are looked up last, when all pieces are in
+            letter = self.voices.letters.get(number, "")
+            had = self.voices.letters.get(out[-1][2], "") if out else ""
+            if out and (not letter or letter.rstrip("?") == had.rstrip("?")
+                        or (letter.endswith("?") and end - start < 1.5 * RATE)):
                 out[-1] = (out[-1][0], end, out[-1][2])
-            elif out and not out[-1][2]:
-                out[-1] = (out[-1][0], end, letter)
+            elif out and not had:
+                out[-1] = (out[-1][0], end, number)
             else:
-                out.append((start, end, letter))
+                out.append((start, end, number))
         return out
 
     def _text(self, samples, hurry):
@@ -311,21 +371,36 @@ class Speech:
         text = self._text(samples, hurry)
         marks = self.words.marks
         if not self.voices:
-            turns = [(0, len(samples), "")]
-        elif hurry:
-            turns = [(0, len(samples), self.voices.who(samples))]
+            turns = [(0, len(samples), None)]
         else:
-            turns = self._turns(samples)
+            turns = self._turns(at, samples, [(0, samples)] if hurry else self.voices.split(samples))
         if len(turns) > 1 and marks:
             # Hear it as a whole, then hand out the words by their times. Pieces are heard less well.
-            texts = share(marks, [start / RATE for start, _end, _letter in turns])
+            texts = share(marks, [start / RATE for start, _end, _number in turns])
         elif len(turns) > 1:
-            texts = [self._text(samples[start:end], hurry) for start, end, _letter in turns]
+            texts = [self._text(samples[start:end], hurry) for start, end, _number in turns]
         else:
             texts = [text]
-        for (start, _end, letter), words in zip(turns, texts):
+        for (start, _end, number), words in zip(turns, texts):
             if any(c.isalnum() for c in words):
-                self._pass_on({"at": at + start / RATE, "text": words, "voice": letter}, words)
+                letter = self.voices.letters.get(number, "") if self.voices else ""
+                self.told[number] = letter
+                self._pass_on({"at": at + start / RATE, "text": words, "voice": letter,
+                               "id": number and f"{os.getpid()}-{number}"}, words)
+        self._correct()
+
+    def _correct(self):
+        """Say which earlier lines turned out to be another voice."""
+        if not self.voices:
+            return
+        changed = {}
+        for number, letter in self.told.items():
+            now = self.voices.letters.get(number, "")
+            if number and now != letter:
+                self.told[number] = now
+                changed[f"{os.getpid()}-{number}"] = now
+        if changed:
+            self.correct(changed)
 
     def _pass_on(self, item, text):
         # The world model is used for mixed languages, where a change of alphabet is normal.

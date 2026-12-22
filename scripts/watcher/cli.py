@@ -151,9 +151,9 @@ def events(args):
     return 0
 
 
-def run_listen(_args):
+def run_listen(args):
     from .ears import listen
-    return listen(hearing.installed())
+    return listen(hearing.installed(), args.used)
 
 
 def run_fetch(args):
@@ -316,6 +316,7 @@ def main(argv=None):
     p.add_argument("fd", type=int)
     p.set_defaults(run=run_serve)
     p = sub.add_parser("_listen")
+    p.add_argument("used", type=int, nargs="?", default=0)
     p.set_defaults(run=run_listen)
     p = sub.add_parser("_fetch")
     p.add_argument("language", choices=hearing.LANGUAGES)

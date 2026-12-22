@@ -65,7 +65,7 @@ Say `/spectacles:on watch this with me`, then click the player. If you forget to
 
 Claude doesn't see motion. About every 15 seconds it gets a strip of up to six stills, picked where the picture changed most. With sound on, it also gets a transcript of what was said and a guess at sounds such as music or laughter. So it follows the story and the jokes, some seconds behind you, but it can't judge a melody, a tone of voice or a fast move between two stills. When a short video loops, the repeats are skipped. When the cuts come fast, the strips come sooner and hold up to nine stills.
 
-**Who is speaking.** Claude hears voices as A, B, C and so on, told apart by sound on your computer. It only knows names from captions, titles and what people call each other. Loud music, shouting and people talking over each other cause mistakes. `A?` means probably A.
+**Who is speaking.** Claude hears voices as A, B, C and so on, told apart by sound on your computer. It only knows names from captions, titles and what people call each other. Loud music, shouting and people talking over each other cause mistakes. `A?` means probably A. The letters settle as more is heard, so earlier lines can still get a better one. After a pause, or when another video starts, new letters are used.
 
 **Ask about it afterwards.** Everything Claude saw and heard goes into a record with exact times, so "who said that?" or "give me a shot by shot rundown" gets answered from what was really there. The record is deleted when your Claude session ends, or when you ask.
 
@@ -100,7 +100,7 @@ They live in `~/.config/spectacles/settings.json`.
 ## What happens to the sound
 
 - Claude hears everything your computer plays while sound is on, not only the video. That includes calls and notifications. It never uses the microphone.
-- Speech is turned into text on your computer. The sound itself is held in memory for some seconds, and never saved or sent. The text goes to Anthropic as part of your conversation.
+- Speech is turned into text on your computer. The sound itself is held in memory for some seconds, and never saved or sent. Voices are compared in memory too, and forgotten when listening stops. The text goes to Anthropic as part of your conversation.
 - The frame says when Claude can hear. Pausing, stopping, or losing Claude ends the listening at once. The last sound it already had may still be turned into text, for up to 45 seconds.
 - If a call is playing, tell the people on it.
 

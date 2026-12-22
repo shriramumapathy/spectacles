@@ -17,7 +17,7 @@ What comes back:
 
 - A picture, with a line saying which look it is and what changed. A second picture is a close-up of the change.
 - `video, N stills`: one picture holding up to nine moments in reading order, with their times. Words arrive later than pictures, sometimes much later. Match the two by their times only, never by what arrived together. `(said 40s ago)` marks an old line: it belongs to an earlier picture, so don't tie it to this one.
-- `heard:` what was said, with minutes and seconds on the clock. `voice A` and `voice B` are different people, told apart by sound alone. `voice A?` means probably A, and no letter means it couldn't be told. `sounds:` a guess at music, laughter and the like.
+- `heard:` what was said, with minutes and seconds on the clock. `voice A` and `voice B` are different people, told apart by sound alone. `voice A?` means probably A, and no letter means it couldn't be told. Letters get better as more is heard, and a note tells you when an earlier one was corrected. Don't remark on that. `sounds:` a guess at music, laughter and the like.
 - `from the user:` something the user wants from now on, passed on by the main conversation. Follow it, starting with this very look.
 - `note:` a fact from the program itself, such as sound going on or off. It overrides what you were told at the start. When the window title changed, the user has probably moved on to another video, so treat what follows as something new.
 - Notes such as "the video has looped". No remark is needed for those.

@@ -154,7 +154,14 @@ def entries():
                     pass        # a line cut off by a crash
     except OSError:
         pass
-    return sorted(out, key=lambda e: e["at"])
+    voices = {}
+    for e in out:               # later corrections win
+        if e.get("kind") == "voices":
+            voices.update(e["ids"])
+    for e in out:
+        if e.get("id") in voices:
+            e["voice"] = voices[e["id"]]
+    return sorted((e for e in out if e.get("kind") != "voices"), key=lambda e: e["at"])
 
 
 def moment(text, near):

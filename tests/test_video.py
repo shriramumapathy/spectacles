@@ -117,7 +117,7 @@ class Installer(unittest.TestCase):
 class Telling(unittest.TestCase):
     def test_long_speech_arrives_in_short_lines(self):
         watcher = daemon.Watcher("video", 15, True)
-        watcher.heard = [(i, "word " * 20, False, "A") for i in range(20)]
+        watcher.heard = [(i, "word " * 20, False, "A", None) for i in range(20)]
         watcher.noises = ["music", "laughter"]
         said = watcher._heard_lines(0)
         self.assertEqual(said[-1], "sounds: music, laughter")
@@ -230,8 +230,10 @@ class VideoDesktop(test_x11.Harness):
         os.symlink(os.path.realpath(os.path.join(have, "speakers")), os.path.join(mine, "speakers"))
         self.watch("hearing", "install", [n for n in hearing.LANGUAGES if os.path.isdir(hearing.part(n))][0])
         time.sleep(9)
-        subprocess.run(play, env=self.env, check=True)
+        player = subprocess.Popen(play, env=self.env)
+        time.sleep(4.5)                         # in the middle of the sentence
         self.watch("stop")
+        player.wait()
         out = self.watch("record")
         self.assertRegex(out, "heard voice A: ", out)
         self.assertLess(out.index("heard voice A: "), out.index("--- stopped"))

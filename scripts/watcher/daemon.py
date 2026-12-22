@@ -114,10 +114,12 @@ class Watcher:
         # sound
         self.ears = None                # the listening process, only while Claude may hear
         self.ears_buffer = b""
-        self.heard = []                 # (time, words, said before)
+        self.heard = []                 # (time, words, said before, voice, piece)
+        self.voice_of = {}              # piece: its letter, when that changed later
+        self.letters_used = 0
         self.noises = []                # names, in order, once each
         self.last_heard = 0.0
-        self.log = deque(maxlen=200)    # (time, words), for answering questions
+        self.log = deque(maxlen=200)    # (time, words, voice, piece), for answering questions
         self.setup, self.setup_buffer = None, b""
         # words
         self.briefs = []                # messages for the helper
@@ -613,10 +615,10 @@ class Watcher:
         heard, self.heard = self.heard, []
         noises, self.noises = self.noises, []
         lines, line = [], ""
-        for at, words, before, voice in heard:
+        for at, words, before, voice, piece_id in heard:
             if before and fresh_only:
                 continue
-            piece = self._quote(at, words, voice)
+            piece = self._quote(at, words, self.voice_of.get(piece_id, voice))
             late = time.time() - at
             if late > LATE:
                 piece += f" (said {late:.0f}s ago)"
@@ -723,11 +725,11 @@ class Watcher:
             lines.append(f"Window title since {self._clock(self.title_since)}: \u201c{self.title}\u201d")
         since = time.time() - 90
         said, size = [], 0
-        for at, words, voice in reversed(self.log):
+        for at, words, voice, piece_id in reversed(self.log):
             size += len(words) + 10
             if at < since or size > 1800:
                 break
-            said.append(self._quote(at, words, voice))
+            said.append(self._quote(at, words, self.voice_of.get(piece_id, voice)))
         if said:
             lines.append("Heard in the last minute or so: " + " ".join(reversed(said)))
         elif not self.sound:
@@ -779,7 +781,7 @@ class Watcher:
         want = bool(self.sound and self._watching() and not self.paused and self.running)
         if want and not self.ears:
             self.ears_buffer = b""
-            self.ears = self._child(["_listen"])
+            self.ears = self._child(["_listen", str(self.letters_used)])
             self.ears_ready = False
         elif not want and self.ears:
             self._let_finish()
@@ -838,9 +840,13 @@ class Watcher:
         kind = note.get("kind")
         if kind == "said":
             at, text, voice = note["at"], note["text"], note.get("voice", "")
-            self.log.append((at, text, voice))
-            self._keep("heard", at=at, text=text, voice=voice)
-            self.heard.append((at, text, self.memory.heard_before(at, text), voice))
+            piece = note.get("id")
+            self._count_letters(voice)
+            self.log.append((at, text, voice, piece))
+            self._keep("heard", at=at, text=text, voice=voice, **({"id": piece} if piece else {}))
+            self.heard.append((at, text, self.memory.heard_before(at, text), voice, piece))
+        elif kind == "voices":
+            self._new_letters(note["ids"])
         elif kind == "listening":
             self.ears_ready = True
             if self.waiting_for_ears:
@@ -852,7 +858,27 @@ class Watcher:
         elif kind == "skipped":
             words = "(some speech was skipped: this computer could not keep up)"
             self._keep("heard", text=words)
-            self.heard.append((time.time(), words, False, ""))
+            self.heard.append((time.time(), words, False, "", None))
+
+    def _count_letters(self, voice):
+        number = 0
+        for char in voice.rstrip("?"):
+            number = number * 26 + ord(char) - 64
+        self.letters_used = max(self.letters_used, number)
+
+    def _new_letters(self, changed):
+        """More speech showed that some earlier lines were another voice."""
+        waiting = {piece for *_, piece in self.heard}
+        told = [f"{self._clock(at)[3:]} is {'voice ' + changed[piece] if changed[piece] else 'an unknown voice'}"
+                for at, _words, voice, piece in self.log
+                if piece in changed and piece not in waiting
+                and self.voice_of.get(piece, voice).rstrip("?") != changed[piece].rstrip("?")]
+        for voice in changed.values():
+            self._count_letters(voice)
+        self.voice_of.update(changed)
+        self._keep("voices", ids=changed)
+        if told:
+            self.news.append("Voice letters corrected, now that more was heard: " + ", ".join(told[-8:]) + ".")
 
     def _deaf(self, why):
         self.sound = False

@@ -47,6 +47,16 @@ class Recording(Home):
             "file_path": record.folder() + "/../../p.png"}}))
         self.assertEqual(os.stat(record.folder()).st_mode & 0o777, 0o700)
 
+    def test_corrected_voices(self):
+        book = record.Record("mine", "session")
+        book.add("heard", at=time.time(), text="One.", voice="", id="7-1")
+        book.add("heard", at=time.time(), text="Two.", voice="B", id="7-2")
+        book.add("voices", ids={"7-1": "A"})
+        out = record.show()
+        self.assertIn("voice A: \u201cOne.", out)
+        self.assertIn("voice B: \u201cTwo.", out)
+        self.assertNotIn("7-1", out)
+
     def test_a_stretch_of_time(self):
         book = record.Record("mine", "session")
         noon = record.moment("12:00:00", time.time())
@@ -154,25 +164,56 @@ class VoiceLetters(unittest.TestCase):
         self.assertEqual(speech.share(marks, [0.0, 1.5]), ["Hey, pal.", "It's not possible."])
         self.assertEqual(speech.share(marks, [0.0, 2.25]), ["Hey, pal. It's not possible.", ""])
 
+    def voices(self, prints):
+        voices = speech.Voices.__new__(speech.Voices)
+        voices.start(0)
+        patch = mock.patch.object(voices, "_print", side_effect=prints)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return voices
+
     def test_a_sentence_is_not_chopped_by_uncertain_pieces(self):
         talk = speech.Speech.__new__(speech.Speech)
-        talk.voices = mock.Mock()
-        second = [0.1] * speech.RATE
-        talk.voices.split.return_value = [(i * speech.RATE, second) for i in range(5)]
-        talk.voices.who.side_effect = ["", "A", "A?", "", "B"]
-        self.assertEqual([(a / speech.RATE, b / speech.RATE, who) for a, b, who in talk._turns(None)],
-                         [(0, 4, "A"), (4, 5, "B")])
+        talk.voices = mock.Mock(letters={1: "", 2: "A", 3: "A?", 4: "", 5: "B"})
+        talk.voices.add.side_effect = [1, 2, 3, 4, 5]
+        pieces = [(i * speech.RATE, [0.1] * speech.RATE) for i in range(5)]
+        self.assertEqual([(a / speech.RATE, b / speech.RATE, talk.voices.letters[n])
+                          for a, b, n in talk._turns(0, None, pieces)], [(0, 4, "A"), (4, 5, "B")])
 
-    def test_letters(self):
-        voices = speech.Voices.__new__(speech.Voices)
-        voices.known, voices.next = [], 0
-        a, b = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]
-        long = [0.1] * 32000
-        with mock.patch.object(voices, "_print", side_effect=[a, b, a, [0.43, 0.1, 0.9], b, a]):
-            self.assertEqual([voices.who(long) for _ in range(4)], ["A", "B", "A", "A?"])
-            voices.forget()
-            self.assertEqual([voices.who(long) for _ in range(2)], ["C", "D"])
-        self.assertEqual(voices.who([0.1] * 8000), "")
+    def test_letters_settle_as_more_is_heard(self):
+        a, b, near = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.0, 0.95]
+        voices = self.voices([a, b, a, near, a])
+        second = [0.1] * speech.RATE
+        self.assertIsNone(voices.add(0, second[:8000]))
+        self.assertEqual([voices.add(t, s) for t, s in ((0, second), (5, second * 3), (10, second * 2))], [1, 2, 3])
+        self.assertEqual(voices.letters[1], voices.letters[3])      # one second was too little by itself
+        self.assertNotEqual(voices.letters[1], voices.letters[2])
+        voices.add(20, second)
+        self.assertEqual(voices.letters[4], voices.letters[3] + "?")
+        used = set(voices.letters.values())
+        voices.forget()
+        voices.add(30, second * 3)
+        self.assertNotIn(voices.letters[5], used)
+
+    def test_pauses_do_not_make_new_people(self):
+        one, drifted = [1.0, 0.0], [0.28, 0.96]
+        voices = self.voices([one, drifted, drifted])
+        voices.add(0, [0.1] * 32000)
+        voices.add(2.7, [0.1] * 32000)          # right after: the same person goes on
+        self.assertEqual(voices.letters[1], voices.letters[2])
+        voices = self.voices([one, drifted])
+        voices.add(0, [0.1] * 32000)
+        voices.add(9, [0.1] * 32000)
+        self.assertNotEqual(voices.letters[1], voices.letters[2])
+
+    def test_long_talk_stays_quick(self):
+        voices = self.voices([[1.0, 0.0] if i % 2 else [0.0, 1.0] for i in range(300)])
+        for i in range(300):
+            voices.add(i * 10, [0.1] * 32000)
+        self.assertEqual(len(set(voices.letters.values())), 2)
+        self.assertLessEqual(len(voices.said), speech.MANY + 1)
+
+    def test_letters_go_past_z(self):
         self.assertEqual(speech.Voices._letter(26), "AA")
 
 

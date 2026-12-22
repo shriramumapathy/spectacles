@@ -87,7 +87,7 @@ class PulseSource:
 class Listener:
     """Feeds sound in, reports words and sounds."""
 
-    def __init__(self, have, choices, report=hearing.report):
+    def __init__(self, have, choices, report=hearing.report, used=0):
         self.report = report
         so = hearing.engine()
         part = hearing.part
@@ -100,7 +100,8 @@ class Listener:
         vad.sample_rate = RATE
         self.vad = so.VoiceActivityDetector(vad, buffer_size_in_seconds=60)
         self.window = vad.silero_vad.window_size
-        self.speech = Speech(so, have, choices, lambda line: report("said", **line))
+        self.speech = Speech(so, have, choices, lambda line: report("said", **line),
+                             lambda changed: report("voices", ids=changed), used)
         self.tagger = so.AudioTagging(so.AudioTaggingConfig(
             model=so.AudioTaggingModelConfig(ced=part("sounds", "model.int8.onnx"), num_threads=1,
                                              provider="cpu"),
@@ -180,11 +181,11 @@ def _capture(source, chunks, enough):
         chunks.put((None, str(error)))
 
 
-def listen(have):
+def listen(have, used=0):
     chunks, enough = queue.Queue(), threading.Event()
     threading.Thread(target=_leave_with_parent, args=(chunks, enough), daemon=True).start()
     try:
-        listener = Listener(have, settings.load())
+        listener = Listener(have, settings.load(), used=used)
         source = PulseSource()
     except (hearing.HearingError, Missing) as error:
         hearing.report("failed", why=str(error))
