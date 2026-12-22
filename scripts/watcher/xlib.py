@@ -7,19 +7,20 @@ import time
 
 from . import NAME
 from .desk import MASK_MOTION, MASK_PRESS, MASK_RELEASE, Missing, clean_title
+from .packages import advice
 
 ulong, long_, uint, int_ = C.c_ulong, C.c_long, C.c_uint, C.c_int
 P = C.c_void_p
 
 
-def _load(name, soname, package):
+def _load(name, soname, part):
     for candidate in (soname, ctypes.util.find_library(name)):
         if candidate:
             try:
                 return C.CDLL(candidate)
             except OSError:
                 pass
-    raise Missing(f"{soname} is missing. Install it with your package manager (Debian and Ubuntu: {package}).")
+    raise Missing(f"{soname} is missing. {advice(part)}")
 
 
 class SetWindowAttributes(C.Structure):
@@ -107,8 +108,8 @@ class Display:
     unseen = False          # our own windows show up in what we capture
 
     def __init__(self, on_lost=None):
-        self.x = x = _load("X11", "libX11.so.6", "libx11-6")
-        self.rr = _load("Xrandr", "libXrandr.so.2", "libxrandr2")
+        self.x = x = _load("X11", "libX11.so.6", "x11")
+        self.rr = _load("Xrandr", "libXrandr.so.2", "xrandr")
         d, w = P, ulong
         _bind(x, {
             "XOpenDisplay": (P, [C.c_char_p]), "XDefaultRootWindow": (w, [d]),
@@ -398,7 +399,7 @@ class Canvas:
     """Thin wrapper: cairo.fn(cr, ...) calls cairo_fn with the right types."""
 
     def __init__(self):
-        self.lib = lib = _load("cairo", "libcairo.so.2", "libcairo2")
+        self.lib = lib = _load("cairo", "libcairo.so.2", "cairo")
         f = C.c_double
         _bind(lib, {
             "cairo_xlib_surface_create": (P, [P, ulong, P, int_, int_]),

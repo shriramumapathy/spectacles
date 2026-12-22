@@ -99,9 +99,8 @@ def start(args):
     if is_wayland():
         python = python_for_portal()
         if not python:
-            return fail("Wayland capture needs PyGObject and GStreamer. Install them with your package "
-                        "manager (Debian and Ubuntu: python3-gi gir1.2-gst-plugins-base-1.0 "
-                        "gstreamer1.0-pipewire).")
+            from .packages import advice
+            return fail(f"Wayland capture needs PyGObject and GStreamer. {advice('portal')}")
     command = [python, os.path.abspath(sys.argv[0]), "_serve", args.mode, str(args.every or 0),
                str(int(args.sound)), args.persona or "-"]
     with open(os.path.join(runtime.folder(), "log"), "wb") as log:

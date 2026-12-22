@@ -40,7 +40,7 @@ bind(lib, {
     "class_addMethod": (C.c_bool, [P, P, P, C.c_char_p]), "class_addProtocol": (C.c_bool, [P, P]),
     "objc_autoreleasePoolPush": (P, []), "objc_autoreleasePoolPop": (None, [P]),
 })
-foundation = framework("Foundation")
+foundation, appkit = framework("Foundation"), framework("AppKit")      # AppKit has to come before any font
 _send = C.cast(lib.objc_msgSend, P).value
 _calls, _selectors, _kept = {}, {}, []
 

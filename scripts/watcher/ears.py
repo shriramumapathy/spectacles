@@ -54,7 +54,7 @@ class PulseSource:
 
     def __init__(self):
         from .xlib import _load
-        self.lib = lib = _load("pulse-simple", "libpulse-simple.so.0", "libpulse0")
+        self.lib = lib = _load("pulse-simple", "libpulse-simple.so.0", "pulse")
         P = C.c_void_p
         lib.pa_simple_new.restype = P
         lib.pa_simple_new.argtypes = [C.c_char_p, C.c_char_p, C.c_int, C.c_char_p, C.c_char_p,

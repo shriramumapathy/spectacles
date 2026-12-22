@@ -68,8 +68,8 @@ class PortalSource:
         self.Gio, self.GLib, self.Gst = Gio, GLib, Gst
         Gst.init(None)
         if not Gst.ElementFactory.find("pipewiresrc"):
-            raise SourceError("GStreamer's PipeWire plugin is missing. Install it with your package "
-                              "manager (Debian and Ubuntu: gstreamer1.0-pipewire).")
+            from .packages import advice
+            raise SourceError(f"GStreamer's PipeWire plugin is missing. {advice('portal')}")
         self.dp = display
         self.rect = None
         self.ended = False
