@@ -147,14 +147,15 @@ To spend less:
 
 ## Update or remove
 
-```
-/plugin marketplace update spectacles
-```
-```
-/plugin update spectacles@spectacles
+To update, run this in your terminal, not inside Claude Code:
+
+```bash
+claude plugin update spectacles@spectacles
 ```
 
-Restart Claude Code afterwards. To remove it:
+Or type `/plugin` in Claude Code, open Spectacles on the **Installed** tab and choose **Update now**. Restart Claude Code afterwards.
+
+To remove it, in Claude Code:
 
 ```
 /plugin uninstall spectacles@spectacles
