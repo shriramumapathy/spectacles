@@ -126,6 +126,9 @@ class Motion(unittest.TestCase):
         watcher.detector.share = 0.0
         for i in range(30, 60):
             watcher._notice_motion(i * 0.4)
+        self.assertTrue(watcher.rolling, "a quiet scene ended the film")
+        for i in range(60, 100):
+            watcher._notice_motion(i * 0.4)
         self.assertFalse(watcher.rolling)
 
     def test_typing_is_not_film(self):

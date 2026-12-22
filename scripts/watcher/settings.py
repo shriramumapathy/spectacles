@@ -12,6 +12,8 @@ ALL = {
                "until the Claude session ends, or for a week"),
     "detail": ("normal", ("low", "normal", "high"),
                "how closely to look at video. More detail catches more cuts and uses more tokens"),
+    "model": ("sonnet", ("haiku", "sonnet", "opus", "fable"),
+              "which Claude does the watching. Haiku is the cheapest, and Opus and Fable cost the most"),
     "voices": ("on", ("on", "off"), "tell voices apart, as voice A, voice B and so on"),
     "mixups": ("on", ("on", "off"), "catch lines written in the wrong alphabet, and redo or drop them"),
     "speech": ("auto", ("auto", "european", "world"),

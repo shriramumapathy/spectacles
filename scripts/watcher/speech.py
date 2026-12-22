@@ -8,6 +8,7 @@ from . import hearing
 
 RATE = 16000
 EUROPEAN = set("bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro ru sk sl es sv uk".split())
+CHECK = 5               # seconds of speech that are enough to tell the language
 RECHECK = 60            # seconds of speech between checks of the language
 ROOM = 3_000_000        # kB of free memory needed to keep both models loaded
 
@@ -15,6 +16,7 @@ SAME_VOICE, NEW_VOICE = 0.50, 0.38      # likeness, from 0 to 1. In between is "
 SHORT, ENOUGH = 0.8, 1.5                # seconds: too short to say, and long enough for a new voice
 TURNS = 2.5                             # seconds: shorter pieces are taken to be one voice
 WINDOW, STEP = 1.25, 0.25               # seconds, for finding where the voice changes
+HURRY = 10                              # seconds behind at which the extras are left out
 CHANGE = 0.36                           # likeness of neighbouring windows below which it does
 
 
@@ -170,6 +172,7 @@ class Words:
     def __init__(self, so, have, speech="auto", language="auto"):
         self.so, self.language = so, language
         self.models = {}
+        self.tight = False                      # too little memory to keep both models
         self.pick = speech if speech in have else None
         if not self.pick and language != "auto":
             want = "european" if language in EUROPEAN else "world"
@@ -178,14 +181,19 @@ class Words:
             self.pick = have[0]
         self.fixed = self.pick is not None      # nothing to choose between
         self.both = "european" in have and "world" in have
+        self.marks = []                         # (seconds, piece of a word) of the last text, if known
+        self.new = False                        # another video began, so check soon
+        self.used = None                        # the model behind the last text
         self.doubt = 0
         self.spoken = 0.0                       # seconds since the language was last checked
-        self.model(self.pick or "world")
+        for name in [self.pick] if self.pick else ["world", "european"]:
+            self.model(name)                    # load now, not in the middle of the first sentence
 
     def model(self, name):
         if name not in self.models:
             if self.models and _free_memory() < ROOM:
                 self.models.clear()
+                self.tight = True
             self.models[name] = self._load(name)
         return self.models[name]
 
@@ -212,31 +220,45 @@ class Words:
         stream = self.model(name).create_stream()
         stream.accept_waveform(RATE, samples)
         self.model(name).decode_stream(stream)
-        return " ".join(stream.result.text.split()), (stream.result.lang or "").strip("<|>")
+        result, self.used = stream.result, name
+        self.marks = list(zip(result.timestamps, result.tokens)) if name == "european" else []
+        return " ".join(result.text.split()), (result.lang or "").strip("<|>")
 
     def recheck(self):
         """Something changed, so listen for the language again."""
-        self.spoken = RECHECK
+        self.spoken = RECHECK * 10
         self.doubt = 1          # one clear answer is enough
+        self.new = True
 
-    def text(self, samples):
+    def text(self, samples, hurry=False):
+        """hurry: we are behind, so do without the slower checks."""
         length = len(samples) / RATE
         if self.fixed:
             return self.run(self.pick, samples)[0]
         self.spoken += length
-        if self.pick and (self.spoken < RECHECK or length < 3):
+        if hurry and not self.pick:
+            return self.run("european", samples)[0]
+        # With little memory, swapping models takes too long to do it as a routine.
+        due = self.spoken >= (RECHECK * 10 if self.tight else RECHECK)
+        if self.pick and (hurry or not due or length < (1.5 if self.new else 3)):
             return self.run(self.pick, samples)[0]
-        words, language = self.run("world", samples)
+        # The language shows within a few seconds, and this model is slow.
+        _words, language = self.run("world", samples[:CHECK * RATE])
         best = "european" if language in EUROPEAN else "world"
-        if length < 1.5 and self.pick is None:
-            return words                        # too short to settle on a language
-        if self.pick is None or best == self.pick:
-            self.pick, self.doubt, self.spoken = best, 0, 0.0
+        self.new = False
+        if self.pick is None:
+            # Music can make a short line look foreign, so the slower model has to win twice.
+            self.doubt += best == "world"
+            if length >= 1.5 and (best == "european" or self.doubt >= 2):
+                self.pick, self.doubt, self.spoken = best, 0, 0.0
+            return self.run(best, samples)[0]
+        if best == self.pick:
+            self.doubt, self.spoken = 0, 0.0
         else:
             self.doubt += 1                     # look twice before changing
             if self.doubt >= 2:
                 self.pick, self.doubt, self.spoken = best, 0, 0.0
-        return words if self.pick == "world" else self.run("european", samples)[0]
+        return self.run(self.pick, samples)[0]
 
     def again(self, samples):
         """A second try at a line that came out in an odd alphabet."""
@@ -260,18 +282,67 @@ class Speech:
         if self.voices:
             self.voices.forget()
 
-    def take(self, at, samples):
-        """at is when it was spoken."""
-        for offset, piece in (self.voices.split(samples) if self.voices else [(0, samples)]):
-            text = self.words.text(piece)
-            if self.alphabet and self.alphabet.odd(text) and self.words.pick != "world":
-                second = self.words.again(piece)
-                if second and (not self.alphabet.odd(second) or script(second) != script(text)):
-                    text = second
-            if not any(c.isalnum() for c in text):
-                continue
-            item = {"at": at + offset / RATE, "text": text, "voice": self.voices.who(piece) if self.voices else ""}
-            # The world model is used for mixed languages, where a change of alphabet is normal.
-            ready = self.alphabet.settle(item, text) if self.alphabet and self.words.pick != "world" else [item]
-            for one in ready:
-                self.say(one or {"at": time.time(), "text": "(one line was not clear)", "voice": ""})
+    def _turns(self, samples):
+        """Stretches by one voice each: (start, end, letter), in samples."""
+        out = []
+        for start, piece in self.voices.split(samples):
+            end, letter = start + len(piece), self.voices.who(piece)
+            if out and (not letter or letter.rstrip("?") == out[-1][2].rstrip("?")
+                        or (letter.endswith("?") and len(piece) < ENOUGH * RATE)):
+                out[-1] = (out[-1][0], end, out[-1][2])
+            elif out and not out[-1][2]:
+                out[-1] = (out[-1][0], end, letter)
+            else:
+                out.append((start, end, letter))
+        return out
+
+    def _text(self, samples, hurry):
+        """The words, after a second try if they came out in an odd alphabet."""
+        text = self.words.text(samples, hurry)
+        if not hurry and self.alphabet and self.words.used != "world" and self.alphabet.odd(text):
+            second = self.words.again(samples)
+            if second and (not self.alphabet.odd(second) or script(second) != script(text)):
+                return second
+        return text
+
+    def take(self, at, samples, behind=0.0):
+        """at is when it was spoken. behind is how many seconds late we are."""
+        hurry = behind > HURRY
+        text = self._text(samples, hurry)
+        marks = self.words.marks
+        if not self.voices:
+            turns = [(0, len(samples), "")]
+        elif hurry:
+            turns = [(0, len(samples), self.voices.who(samples))]
+        else:
+            turns = self._turns(samples)
+        if len(turns) > 1 and marks:
+            # Hear it as a whole, then hand out the words by their times. Pieces are heard less well.
+            texts = share(marks, [start / RATE for start, _end, _letter in turns])
+        elif len(turns) > 1:
+            texts = [self._text(samples[start:end], hurry) for start, end, _letter in turns]
+        else:
+            texts = [text]
+        for (start, _end, letter), words in zip(turns, texts):
+            if any(c.isalnum() for c in words):
+                self._pass_on({"at": at + start / RATE, "text": words, "voice": letter}, words)
+
+    def _pass_on(self, item, text):
+        # The world model is used for mixed languages, where a change of alphabet is normal.
+        ready = self.alphabet.settle(item, text) if self.alphabet and self.words.used != "world" else [item]
+        for one in ready:
+            self.say(one or {"at": time.time(), "text": "(one line was not clear)", "voice": ""})
+
+
+def share(marks, starts):
+    """Split words over turns. marks are (seconds, piece), and a space begins a word."""
+    words = []
+    for at, piece in marks:
+        if not words or piece[:1] in (" ", "\u2581"):
+            words.append([at, ""])
+        words[-1][1] += piece
+    out = [""] * len(starts)
+    for at, word in words:
+        turn = max([i for i, start in enumerate(starts) if at >= start - 0.1], default=0)
+        out[turn] += word
+    return [" ".join(text.replace("\u2581", " ").split()) for text in out]

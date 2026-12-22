@@ -14,13 +14,14 @@ import threading
 import time
 
 from . import NAME, hearing, settings
-from .speech import Speech
+from .speech import HURRY, Speech
 from .xlib import Missing, _load
 
 RATE = 16000
 CHUNK = RATE // 10
 NEW = object()          # marks the start of another video in the queue
-LONGEST = 12            # seconds of unbroken speech before it is cut
+LAST = object()         # marks the end: nothing after it counts
+LONGEST = 7            # seconds of unbroken speech before it is cut
 SOUND_SPAN = 5          # seconds per guess at music, laughter and so on
 SOUND_SURE = 0.35
 QUIET = 0.003           # softer than this is silence
@@ -106,9 +107,17 @@ class Listener:
             labels=part("sounds", "class_labels_indices.csv"), top_k=6))
         self.pending, self.span = [], []
         self.fed = 0
+        self.now = 0.0          # when the last sound was played
+        self.behind = 0.0       # seconds between hearing something and getting to it
+
+    def finish(self):
+        """No more sound is coming, so work out what is left."""
+        self.vad.flush()
+        self._speech(self.now)
 
     def feed(self, now, samples):
         """samples are floats from -1 to 1. now is when the last one was played."""
+        self.now = now
         self.pending += samples
         self.span += samples
         while len(self.pending) >= self.window:
@@ -116,6 +125,8 @@ class Listener:
             self.fed += self.window
             del self.pending[:self.window]
             self._speech(now)
+        if self.behind > HURRY:
+            self.span = []
         if len(self.span) >= RATE * SOUND_SPAN:
             self._sounds(now)
 
@@ -124,7 +135,7 @@ class Listener:
             segment = self.vad.front
             samples, start = segment.samples, segment.start
             self.vad.pop()
-            self.speech.take(now - (self.fed - start) / RATE, samples)
+            self.speech.take(now - (self.fed - start) / RATE, samples, self.behind)
 
     def _sounds(self, now):
         span, self.span = self.span, []
@@ -138,31 +149,40 @@ class Listener:
             self.report("sounds", at=now - SOUND_SPAN, names=names[:3])
 
 
-def _leave_with_parent(chunks):
-    """The watcher holds our stdin open. When it goes, so do we. One byte means a new video."""
-    while sys.stdin.buffer.read(1):
-        chunks.put(NEW)
+def _leave_with_parent(chunks, enough):
+    """The watcher holds our stdin open. When it goes, so do we.
+
+    "n" means a new video. "d" means stop listening now, but finish what was heard."""
+    while True:
+        said = sys.stdin.buffer.read(1)
+        if not said:
+            break
+        if said == b"d":
+            enough.set()
+        chunks.put(LAST if said == b"d" else NEW)
     os._exit(0)
 
 
-def _capture(source, chunks):
+def _capture(source, chunks, enough):
     """Keep reading, so nothing is lost while words are being worked out."""
     still = 0
     try:
-        while True:
+        while not enough.is_set():
             chunk = source.read()
             still = 0 if any(chunk) else still + 1
             if still * CHUNK >= STALE * RATE:
                 still = 0
                 source.open()
-            chunks.put((time.time(), chunk))
+            if not enough.is_set():
+                chunks.put((time.time(), chunk))
+        source.close()
     except hearing.HearingError as error:
         chunks.put((None, str(error)))
 
 
 def listen(have):
-    chunks = queue.Queue()
-    threading.Thread(target=_leave_with_parent, args=(chunks,), daemon=True).start()
+    chunks, enough = queue.Queue(), threading.Event()
+    threading.Thread(target=_leave_with_parent, args=(chunks, enough), daemon=True).start()
     try:
         listener = Listener(have, settings.load())
         source = PulseSource()
@@ -173,9 +193,13 @@ def listen(have):
         hearing.report("failed", why=f"The speech engine did not start ({error}).")
         return 1
     hearing.report("listening")
-    threading.Thread(target=_capture, args=(source, chunks), daemon=True).start()
+    threading.Thread(target=_capture, args=(source, chunks, enough), daemon=True).start()
     while True:
         got = chunks.get()
+        if got is LAST:
+            listener.finish()
+            hearing.report("finished")
+            return 0
         if got is NEW:
             listener.speech.new_video()
             continue
@@ -183,10 +207,12 @@ def listen(have):
         if at is None:
             hearing.report("failed", why=chunk)
             return 1
-        if chunks.qsize() > 600:    # a minute behind: skip ahead rather than fall further back
+        if chunks.qsize() > 600 and not enough.is_set():
+            # A minute behind: skip ahead rather than fall further back.
             while chunks.qsize() > 10:
                 if chunks.get() is NEW:
                     listener.speech.new_video()
             hearing.report("skipped")
             continue
+        listener.behind = time.time() - at
         listener.feed(at, [s / 32768 for s in chunk])

@@ -204,6 +204,37 @@ class VideoDesktop(test_x11.Harness):
         self.assertTrue(self.wait(lambda: "hearing stopped" in text()))
         self.assertTrue(self.watch("status").startswith("live"))
 
+    @unittest.skipUnless(os.environ.get("SPECTACLES_SPEECH") and shutil.which("pulseaudio") and hearing.can_tell_voices(),
+                         "needs PulseAudio, the speech engine and its voices add-on, and SPECTACLES_SPEECH")
+    def test_add_on_counts_at_once_and_stop_keeps_the_last_words(self):
+        self.env["HOME"] = self.tmp.name
+        have = hearing.folder()
+        mine = os.path.join(self.tmp.name, "data", "spectacles", "hearing")
+        os.makedirs(mine)
+        for name in os.listdir(have):
+            if name != "speakers":
+                os.symlink(os.path.realpath(os.path.join(have, name)), os.path.join(mine, name))
+        self.env["XDG_DATA_HOME"] = os.path.join(self.tmp.name, "data")
+        sound = subprocess.Popen(["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "-L",
+                                  "module-null-sink sink_name=spk", "-L", "module-native-protocol-unix"],
+                                 env=self.env, stderr=subprocess.DEVNULL)
+        self.addCleanup(sound.wait)
+        self.addCleanup(sound.terminate)
+        time.sleep(1)
+        play = ["paplay", os.environ["SPECTACLES_SPEECH"]]
+        self.drag(200, 200, 900, 600, args=["--mode", "video", "--sound"])
+        self.listen("--looks")
+        time.sleep(8)
+        subprocess.run(play, env=self.env, check=True)
+        self.assertTrue(self.wait(lambda: "heard: " in self.watch("record"), 15))
+        os.symlink(os.path.realpath(os.path.join(have, "speakers")), os.path.join(mine, "speakers"))
+        self.watch("hearing", "install", [n for n in hearing.LANGUAGES if os.path.isdir(hearing.part(n))][0])
+        time.sleep(9)
+        subprocess.run(play, env=self.env, check=True)
+        self.watch("stop")
+        out = self.watch("record")
+        self.assertRegex(out, "heard voice A: ", out)
+        self.assertLess(out.index("heard voice A: "), out.index("--- stopped"))
 
 if __name__ == "__main__":
     unittest.main()

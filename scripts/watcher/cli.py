@@ -115,6 +115,7 @@ def start(args):
     every = f", every {reply['every']:g}s" if args.mode in EVERY else ""
     print(f"READY: the user chose a {reply['width']}x{reply['height']} box. Mode: {args.mode}{every}. "
           f"Nothing is captured until someone is watching.{reply['follows']} {about_hearing(wanted)}")
+    print(f"Helper model: {settings.load()['model']}.")
     return 0
 
 
@@ -174,6 +175,7 @@ def run_record(args):
         print("The record is deleted." if found else "There was no record.")
         return 0
     try:
+        record.wait()
         print(record.show(args.start, args.end))
     except (ValueError, OverflowError):
         print("Give times as HH:MM or HH:MM:SS.")

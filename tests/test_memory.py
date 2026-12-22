@@ -148,6 +148,21 @@ class Alphabets(unittest.TestCase):
 
 
 class VoiceLetters(unittest.TestCase):
+    def test_words_go_to_the_voice_that_was_speaking(self):
+        marks = [(0.1, " Hey"), (0.4, ","), (0.5, " pal"), (0.8, "."), (1.6, " It's"), (1.8, " not"), (2.1, " poss"),
+                 (2.3, "ible"), (2.5, ".")]
+        self.assertEqual(speech.share(marks, [0.0, 1.5]), ["Hey, pal.", "It's not possible."])
+        self.assertEqual(speech.share(marks, [0.0, 2.25]), ["Hey, pal. It's not possible.", ""])
+
+    def test_a_sentence_is_not_chopped_by_uncertain_pieces(self):
+        talk = speech.Speech.__new__(speech.Speech)
+        talk.voices = mock.Mock()
+        second = [0.1] * speech.RATE
+        talk.voices.split.return_value = [(i * speech.RATE, second) for i in range(5)]
+        talk.voices.who.side_effect = ["", "A", "A?", "", "B"]
+        self.assertEqual([(a / speech.RATE, b / speech.RATE, who) for a, b, who in talk._turns(None)],
+                         [(0, 4, "A"), (4, 5, "B")])
+
     def test_letters(self):
         voices = speech.Voices.__new__(speech.Voices)
         voices.known, voices.next = [], 0

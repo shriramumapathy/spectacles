@@ -82,11 +82,12 @@ Some streaming services block screen capture, so Claude sees black. It can still
 
 ## Settings
 
-Run `/spectacles:settings` to see and change them, or just ask, for example "look more closely" or "don't keep a record". They apply right away and stay for later sessions.
+Run `/spectacles:settings` to see and change them, or just ask, for example "look more closely" or "don't keep a record". They apply right away and stay for later sessions. A new `model` counts from the next watch, unless you ask Claude to switch during one.
 
 | Setting | Choices | What it does |
 | - | - | - |
 | `record` | off, **session**, week | How long the record of what was seen and heard is kept |
+| `model` | haiku, **sonnet**, opus, fable | Which Claude does the watching. Haiku is the cheapest, and Opus and Fable cost the most |
 | `detail` | low, **normal**, high | How closely Claude looks at video. High catches more cuts and uses up to about three times the tokens. Low uses about half. |
 | `voices` | **on**, off | Tell voices apart |
 | `mixups` | **on**, off | Catch lines written in the wrong alphabet, and redo or drop them |
@@ -100,7 +101,7 @@ They live in `~/.config/spectacles/settings.json`.
 
 - Claude hears everything your computer plays while sound is on, not only the video. That includes calls and notifications. It never uses the microphone.
 - Speech is turned into text on your computer. The sound itself is held in memory for some seconds, and never saved or sent. The text goes to Anthropic as part of your conversation.
-- The frame says when Claude can hear. Pausing, stopping, or losing Claude ends the listening program at once.
+- The frame says when Claude can hear. Pausing, stopping, or losing Claude ends the listening at once. The last sound it already had may still be turned into text, for up to 45 seconds.
 - If a call is playing, tell the people on it.
 
 ## What happens to the pictures
@@ -116,7 +117,7 @@ They live in `~/.config/spectacles/settings.json`.
 
 ## What it costs
 
-A helper agent does the looking, on Claude Sonnet, so your main conversation spends tokens only on remarks and your questions. Each picture the helper gets uses tokens like any other image, whether or not it says something. A calm box costs little. A video sends a strip about every 15 to 20 seconds, or up to 240 an hour, and more often while the cuts come fast. A long film uses a lot of tokens, so ask for a longer gap, such as "every 30 seconds", if that matters to you. Blinking cursors, spinners and clocks with seconds are ignored. A smaller box is cheaper and easier for Claude to read.
+A helper agent does the looking, so your main conversation spends tokens only on remarks and your questions. The helper runs on Claude Sonnet, whatever model your conversation uses. The `model` setting changes that. When you ask for a rundown afterwards, your main conversation opens the pictures itself. Each picture the helper gets uses tokens like any other image, whether or not it says something. A calm box costs little. A video sends a strip about every 15 to 20 seconds, or up to 240 an hour, and more often while the cuts come fast. A long film uses a lot of tokens, so ask for a longer gap, such as "every 30 seconds", if that matters to you. Blinking cursors, spinners and clocks with seconds are ignored. A smaller box is cheaper and easier for Claude to read.
 
 ## What it runs on your computer
 

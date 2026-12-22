@@ -54,6 +54,10 @@ DETAIL = {
     "high": {"pace": 0.5, "stills": (9, 9), "rush": 3.0},
 }
 MANY_CUTS = 6
+CALM = 20           # seconds without motion before film counts as over
+FINISH = 45         # most seconds to work out sound that was already heard
+LATE = 12           # seconds after which a line is marked as old
+TALKATIVE = 45      # seconds after a remark in which the helper is reminded of it
 URGENT = 6.0            # seconds per strip just after the user asked for something
 URGENT_FOR = 60.0
 HEARD_EVERY = 15        # seconds between batches of speech when there is no picture to go with it
@@ -73,6 +77,10 @@ class Watcher:
         self.title_checked = 0.0
         self.news = []                  # facts for the helper from the program itself
         self.greeted = False
+        self.moved_at = 0.0             # when film last moved
+        self.ears_ready = False
+        self.finishing = []             # [process, buffer, deadline]: listeners working out what they already heard
+        self.hasty = False              # the session is over, so nobody needs the last words
         self.waiting_for_ears = False
         self.running, self.paused = True, False
         self.looks = 0
@@ -289,6 +297,8 @@ class Watcher:
         while self.running:
             now = time.monotonic()
             if now >= next_tick:
+                if self.finishing:
+                    self._finish()
                 self._tick(now)
                 took = time.monotonic() - now
                 pace = FILM_TICK if (self.rolling or self.mode == "video") and took < 0.08 else TICK
@@ -296,12 +306,15 @@ class Watcher:
             fds = [self.display.fd, self.server] + self.clients
             fds += [f for f in (self.listener, self.helper, self.ears and self.ears.stdout,
                                 self.setup and self.setup.stdout) if f]
+            fds += [last[0].stdout for last in self.finishing]
             ready, _, _ = select.select(fds, [], [], max(0.0, next_tick - time.monotonic()))
             for event in self.display.events():
                 self._act(self.frame.handle(event))
             for sock in ready:
                 if self.ears and sock is self.ears.stdout:
                     self._listen()
+                elif any(sock is last[0].stdout for last in self.finishing):
+                    self._finish()
                 elif self.setup and sock is self.setup.stdout:
                     self._progress()
                 elif sock is self.server:
@@ -374,11 +387,14 @@ class Watcher:
             return
         moving = sum(m for _, m in self.motion) / len(self.motion)
         if not self.rolling and moving >= MOTION_ON:
-            self.rolling = True
+            self.rolling, self.moved_at = True, now
             self.reel.drop()
             self.reel.last = None
-        elif self.rolling and moving <= MOTION_OFF:
-            self.rolling = False
+        elif self.rolling:
+            if moving > MOTION_OFF:
+                self.moved_at = now
+            elif now - self.moved_at >= CALM:       # a quiet scene is still film
+                self.rolling = False
 
     def _free(self, now):
         """Is Claude ready for something new?"""
@@ -462,6 +478,7 @@ class Watcher:
             lines = self._heard_lines(now, fresh_only=True)
             if lines or not self.loop_told:
                 self.loop_told = True
+                self._keep("note", text="the video started over, and repeated pictures are left out")
                 self._hand(now, lines + ["The video has looped. Repeats are left out until something new comes."])
             return
         self.loop_told = False
@@ -564,6 +581,10 @@ class Watcher:
         if not self.direct and not self.greeted:
             self.greeted = True
             news.insert(0, f"Sound is {'on' if self.sound else 'off'}.")
+        if self.remarks and not self.direct and (self.rolling or self.mode == "video"):
+            since = time.time() - self.remarks[-1][0]
+            if since < TALKATIVE:
+                news.append(f"You last spoke {since:.0f}s ago.")
         lines = [f"from the user: {b}" for b in briefs] + [f"note: {n}" for n in news] + list(lines)
         if self.direct:
             if pictures:
@@ -596,6 +617,9 @@ class Watcher:
             if before and fresh_only:
                 continue
             piece = self._quote(at, words, voice)
+            late = time.time() - at
+            if late > LATE:
+                piece += f" (said {late:.0f}s ago)"
             if line and len(line) + len(piece) > LINE:
                 lines.append(f"heard: {line}")
                 line = ""
@@ -756,9 +780,32 @@ class Watcher:
         if want and not self.ears:
             self.ears_buffer = b""
             self.ears = self._child(["_listen"])
+            self.ears_ready = False
         elif not want and self.ears:
-            self._end(self.ears)
-            self.ears = None
+            self._let_finish()
+
+    def _let_finish(self):
+        """Stop listening at once, but let the listener work out what it already heard."""
+        ears, self.ears = self.ears, None
+        try:
+            if not self.ears_ready or self.hasty:
+                raise OSError
+            ears.stdin.write(b"d")
+            ears.stdin.flush()
+            self.finishing.append([ears, self.ears_buffer, time.monotonic() + FINISH])
+        except OSError:
+            self._end(ears)
+
+    def _finish(self):
+        """Read what the finishing listeners have to say."""
+        for last in list(self.finishing):
+            notes, last[1] = self._notes(last[0], last[1])
+            for note in notes or []:
+                self._note(note)
+            if notes is None or any(n.get("kind") in ("finished", "failed") for n in notes) \
+                    or time.monotonic() > last[2]:
+                self.finishing.remove(last)
+                self._end(last[0])
 
     @staticmethod
     def _notes(process, buffer):
@@ -782,23 +829,30 @@ class Watcher:
         if notes is None:
             return self._deaf("the listening process quit.")
         for note in notes:
-            kind = note.get("kind")
-            if kind == "said":
-                at, text, voice = note["at"], note["text"], note.get("voice", "")
-                self.log.append((at, text, voice))
-                self._keep("heard", at=at, text=text, voice=voice)
-                self.heard.append((at, text, self.memory.heard_before(at, text), voice))
-            elif kind == "listening":
-                if self.waiting_for_ears:
-                    self.waiting_for_ears = False
-                    self.news.append("Sound is on now, so you also get what is said.")
-            elif kind == "sounds":
-                self._keep("sounds", at=note["at"], text=", ".join(note["names"]))
-                self.noises += [n for n in note["names"] if n not in self.noises]
-            elif kind == "skipped":
-                self.heard.append((time.time(), "(some speech was skipped: this computer could not keep up)", False, ""))
-            elif kind == "failed":
+            if note.get("kind") == "failed":
                 return self._deaf(note.get("why", "unknown reason."))
+            self._note(note)
+
+    def _note(self, note):
+        """Something a listener reports."""
+        kind = note.get("kind")
+        if kind == "said":
+            at, text, voice = note["at"], note["text"], note.get("voice", "")
+            self.log.append((at, text, voice))
+            self._keep("heard", at=at, text=text, voice=voice)
+            self.heard.append((at, text, self.memory.heard_before(at, text), voice))
+        elif kind == "listening":
+            self.ears_ready = True
+            if self.waiting_for_ears:
+                self.waiting_for_ears = False
+                self.news.append("Sound is on now, so you also get what is said.")
+        elif kind == "sounds":
+            self._keep("sounds", at=note["at"], text=", ".join(note["names"]))
+            self.noises += [n for n in note["names"] if n not in self.noises]
+        elif kind == "skipped":
+            words = "(some speech was skipped: this computer could not keep up)"
+            self._keep("heard", text=words)
+            self.heard.append((time.time(), words, False, ""))
 
     def _deaf(self, why):
         self.sound = False
@@ -826,6 +880,9 @@ class Watcher:
             self.frame.set_note("")
             if note.get("kind") == "done":
                 self.sound = self.waiting_for_ears = True
+                if self.ears:               # start again, with what was just added
+                    self._let_finish()
+                    self._tune()
                 self._show()
                 self._say("hearing ready: sound is set up and on")
             else:
@@ -903,6 +960,7 @@ class Watcher:
             return {"ok": True}
         if do == "bye":         # the Claude session ended
             if request.get("session") and request["session"] == self.owner:
+                self.hasty = True
                 self.stop("the Claude session ended")
             return {"ok": True}
         if do == "stop":
@@ -952,8 +1010,7 @@ class Watcher:
         if old["record"] != self.settings["record"]:
             self.record = None
         if any(old[k] != self.settings[k] for k in ("voices", "mixups", "speech", "language")) and self.ears:
-            self._end(self.ears)
-            self.ears = None
+            self._let_finish()
             self._tune()
         return {"ok": True}
 
@@ -986,7 +1043,8 @@ class Watcher:
         self._tune()
         if self.record:
             self._keep_the_rest()
-            self.record.add("stop", text=reason)
+            if self.finishing:
+                self.record.finishing(True)
         if self.setup:
             self.setup.terminate()
             try:
@@ -996,13 +1054,6 @@ class Watcher:
             self._end(self.setup)
             self.setup = None
             reason += " (the sound download was cut short, so it starts over next time)"
-        if self.helper:
-            try:
-                self.helper.sendall(json.dumps({"ok": True, "ended": reason}).encode() + b"\n")
-            except OSError:
-                pass
-            self.helper.close()
-            self.helper = None
         if self.listener:
             self._say(f"ended: {reason}, after {self.looks} look{'' if self.looks == 1 else 's'}")
         if self.server:
@@ -1012,6 +1063,21 @@ class Watcher:
                 os.unlink(runtime.socket_path())
             except OSError:
                 pass
+        # Nothing is captured any more. What was heard just before the end still counts.
+        while self.finishing:
+            select.select([last[0].stdout for last in self.finishing], [], [], 1.0)
+            self._finish()
+        if self.record:
+            self.record.add("stop", text=reason)
+            self.record.finishing(False)
+        if self.helper:
+            try:
+                self.helper.sendall(json.dumps({"ok": True, "ended": reason,
+                                                "lines": self._heard_lines(0.0)}).encode() + b"\n")
+            except OSError:
+                pass
+            self.helper.close()
+            self.helper = None
 
     def close(self):
         if self.frame:

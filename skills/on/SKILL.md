@@ -44,7 +44,7 @@ Tell the user in one short line to click the video or window you may see, or dra
 Do both at once, in one message:
 
 1. Run `WATCH events` with the Monitor tool, `timeout_ms: 1800000`, description "remarks from your screen box".
-2. Start the `spectacles:watcher` agent in the background, description "Watching your box". Its prompt: the mode, the user's request word for word (or "no particular request"), whether sound is on, and anything from this chat that helps it, such as names or what the user is working on. Don't add rules of your own.
+2. Start the `spectacles:watcher` agent in the background, with `model` set to the helper model that `READY` names, description "Watching your box". Its prompt: the mode, the user's request word for word (or "no particular request"), whether sound is on, and anything from this chat that helps it, such as names or what the user is working on. Don't add rules of your own. If they only want something afterwards, such as a rundown, say so in the prompt, so that the helper stays quiet meanwhile.
 
 Then say in one or two lines what is being watched for, and that they can press Stop on the frame, type to you with Ask on the frame, or just tell you to stop. End your turn there. Events will wake you. Never wait, poll or check on the agent.
 
@@ -68,7 +68,7 @@ Once they agree, run `WATCH hearing install european` or `world`. It returns at 
 
 **`hearing ready`**: say in a few words that you can hear now. **`hearing setup failed`** or **`hearing stopped`**: say why in one line. You can still see.
 
-**`helper missing`**: start the `spectacles:watcher` agent again with the same prompt, plus what has been said so far in two lines. Don't mention it. If that happens three times, tell the user.
+**`helper missing`**: start the `spectacles:watcher` agent again with the same model and prompt, plus what has been said so far in two lines. Don't mention it. If that happens three times, tell the user.
 
 **`ended`**: if the user pressed Stop, reply with one short line. If not, say why it ended. The helper then reports back with its notes. Turn those into a short recap that fits what they watched: the points of a video, what broke or got done at work. If there is a record, say in a few words that you can go into detail. Leave out anything that did not happen, and skip the recap if there is nothing worth keeping. Don't start watching again on your own.
 
@@ -88,6 +88,7 @@ Their message may come with a fresh picture of the box and the last minute of wh
 | "stop listening", "you can listen too" | `WATCH set --sound off` or `--sound on` |
 | "hold on", "look away" | `WATCH pause`, and later `WATCH resume` |
 | "who said that?", "what exactly did they say?", "give me a shot by shot rundown" | use the record, see below |
+| "watch with Opus", "use the cheapest model" | `WATCH settings model NAME`, then start the helper again with that model and the same prompt. It takes over from the old one |
 | "look more closely", "use fewer tokens", "don't keep a record", "I'm watching in Tamil" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
 | "stop", "that's enough" | `WATCH stop` |
 | "watch a different spot" | `WATCH start` again, then both parts of step 3 again |

@@ -118,6 +118,31 @@ class Record:
             self.on = os.path.isdir(folder())
 
 
+    def finishing(self, on):
+        """Says that the last words are still being worked out."""
+        path = os.path.join(folder(), "finishing")
+        try:
+            if on:
+                with open(path, "w") as file:
+                    file.write(str(os.getpid()))
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def wait(most=50):
+    """Wait for the last words of a watch that just ended."""
+    end = time.monotonic() + most
+    while time.monotonic() < end:
+        try:
+            with open(os.path.join(folder(), "finishing")) as file:
+                os.kill(int(file.read()), 0)
+        except (OSError, ValueError):
+            return
+        time.sleep(0.3)
+
+
 def entries():
     out = []
     try:
@@ -172,8 +197,8 @@ def show(start=None, end=None):
                     + (path if e.get("picture") and os.path.exists(path) else "(picture no longer kept)"))
         elif kind == "heard":
             line = f"heard{' voice ' + e['voice'] if e.get('voice') else ''}: \u201c{e['text']}\u201d"
-        elif kind in ("sounds", "title", "remark", "asked"):
-            line = {"sounds": "sounds: ", "title": "window title: ", "remark": "Claude said: ",
+        elif kind in ("sounds", "title", "note", "remark", "asked"):
+            line = {"sounds": "sounds: ", "title": "window title: ", "note": "note: ", "remark": "Claude said: ",
                     "asked": "the user asked on the frame: "}[kind] + e["text"]
         if line is None:
             continue

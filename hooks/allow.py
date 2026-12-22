@@ -25,7 +25,7 @@ COMMAND = re.compile(
     r'python3 "?' + re.escape(SCRIPT) + r'"? '
     r"(?:events(?: --looks)?|stop|pause|resume|status|look|set(?: --mode (?:quiet|narrate|interval|video)| --sound off| --every [0-9]{1,4}[sm]?)+"
     r"|record(?: --(?:from|to) [0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?){0,2}|record delete"
-    r"|settings(?: (?:detail|voices|mixups|speech|language) [a-z]{2,8})*"
+    r"|settings(?: (?:detail|model|voices|mixups|speech|language) [a-z]{2,8})*"
     r"|brief '[^'\x00-\x1f]{1,1500}')")
 NEXT = "mcp__plugin_spectacles_watcher__next"
 FRAME = re.compile(r"([0-9]{4,})(-close|-now)?\.png")

@@ -66,7 +66,7 @@ def _wait(number, remark):
         return [{"type": "text", "text": "Another watcher took over. Don't call next again." if alive
                  else OVER.format("the watcher quit")}]
     if "ended" in reply:
-        return [{"type": "text", "text": OVER.format(reply["ended"])}]
+        return [{"type": "text", "text": "\n".join(reply.get("lines", []) + [OVER.format(reply["ended"])])}]
     content = [{"type": "text", "text": "\n".join(reply["lines"])}] if reply["lines"] else []
     for path in reply["pictures"]:
         try:

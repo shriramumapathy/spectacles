@@ -138,7 +138,7 @@ class Permission(unittest.TestCase):
     def test_own_follow_up_commands_only(self):
         s = f'python3 "{allow.SCRIPT}"'
         for good in (f"{s} events", f"{s} events --looks", f"{s} record", f"{s} record --from 11:54:03 --to 11:55",
-                     f"{s} settings", f"{s} settings detail high language ta", f"{s} brief 'list 5 differences; $x'", f"{s} stop", f"{s} set --mode interval --every 60s",
+                     f"{s} settings", f"{s} settings detail high language ta", f"{s} settings model opus", f"{s} brief 'list 5 differences; $x'", f"{s} stop", f"{s} set --mode interval --every 60s",
                      f"{s} set --mode video --sound off"):
             self.assertTrue(self.run_command(good), good)
         self.assertTrue(self.run_command(f"{s} events", "Monitor"))
