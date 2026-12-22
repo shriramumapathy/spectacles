@@ -184,17 +184,22 @@ class VideoDesktop(test_x11.Harness):
             out = subprocess.run(["pactl", "list", "short", "source-outputs"], env=self.env, text=True,
                                  capture_output=True).stdout
             return bool(out.strip())
+        self.assertTrue(self.wait(lambda: "loading" not in self.watch("status"), 30))
         self.assertFalse(ears_open(), "listening before Claude was")
         _, text = self.listen("--looks")
         self.assertTrue(self.wait(ears_open, 20))
+        self.assertTrue(self.wait(lambda: "Read " in text()))
         self.open_latest(text())
         subprocess.run(["paplay", os.environ["SPECTACLES_SPEECH"]], env=self.env, check=True)
         self.assertTrue(self.wait(lambda: "heard:" in text(), 15), text())
         self.assertIn("nightfall", text())      # the engine's own sample recording
         self.watch("pause")
         self.assertTrue(self.wait(lambda: not ears_open(), 3))
+        time.sleep(1)
+        self.assertFalse(ears_open())
         self.watch("resume")
-        self.assertTrue(self.wait(ears_open, 20))
+        self.assertTrue(self.wait(ears_open, 2), "the model was not kept")
+        self.assertNotIn("loading", self.watch("status"))
         self.watch("set", "--sound", "off")
         self.assertTrue(self.wait(lambda: not ears_open(), 3))
         self.assertNotIn("with sound", self.watch("status"))

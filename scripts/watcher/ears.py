@@ -1,7 +1,8 @@
 """The listening process: turns what the computer is playing into words.
 
-It runs only while Claude is connected and nothing is paused. The watcher ends
-it to stop hearing, so there is no state in which it listens but should not.
+It loads its models early, but opens the sound only when the watcher says so,
+which is while Claude is connected and nothing is paused. The watcher ends it
+if it does not confirm that the sound is shut.
 Sound is held in memory for a few seconds and never written to disk.
 """
 
@@ -21,10 +22,14 @@ RATE = 16000
 CHUNK = RATE // 10
 NEW = object()          # marks the start of another video in the queue
 LAST = object()         # marks the end: nothing after it counts
+HOLD = object()         # marks a pause
+CHANGE = object()       # comes with a language: settings changed
 LONGEST = 7            # seconds of unbroken speech before it is cut
 SOUND_SPAN = 5          # seconds per guess at music, laughter and so on
 SOUND_SURE = 0.35
 QUIET = 0.003           # softer than this is silence
+LEAD = 0.5              # seconds added before a stretch of speech, as its first sound is easily missed
+DOUBT = 1.5             # loud stretches longer than this are checked for speech the detector missed
 STALE = 20              # seconds of pure silence before reopening, in case the output changed
 
 # Labels that say nothing useful next to a picture and a transcript.
@@ -93,7 +98,7 @@ class Listener:
         part = hearing.part
         vad = so.VadModelConfig()
         vad.silero_vad.model = part("voice", "silero_vad.onnx")
-        vad.silero_vad.threshold = 0.45
+        vad.silero_vad.threshold = 0.2     # low, or loud music hides speech
         vad.silero_vad.min_silence_duration = 0.45
         vad.silero_vad.min_speech_duration = 0.25
         vad.silero_vad.max_speech_duration = LONGEST
@@ -108,6 +113,7 @@ class Listener:
             labels=part("sounds", "class_labels_indices.csv"), top_k=6))
         self.pending, self.span = [], []
         self.fed = 0
+        self.recent, self.done = [], 0      # sound not worked out yet, and where in the stream it begins
         self.now = 0.0          # when the last sound was played
         self.behind = 0.0       # seconds between hearing something and getting to it
 
@@ -115,6 +121,10 @@ class Listener:
         """No more sound is coming, so work out what is left."""
         self.vad.flush()
         self._speech(self.now)
+        self._missed(self.now, self.fed)
+        self.vad.reset()
+        self.pending, self.span, self.fed = [], [], 0
+        self.recent, self.done = [], 0
 
     def feed(self, now, samples):
         """samples are floats from -1 to 1. now is when the last one was played."""
@@ -124,8 +134,11 @@ class Listener:
         while len(self.pending) >= self.window:
             self.vad.accept_waveform(self.pending[:self.window])
             self.fed += self.window
+            self.recent += self.pending[:self.window]
             del self.pending[:self.window]
             self._speech(now)
+            if self.fed - self.done > LONGEST * RATE and not self.vad.is_speech_detected():
+                self._missed(now, self._pause())
         if self.behind > HURRY:
             self.span = []
         if len(self.span) >= RATE * SOUND_SPAN:
@@ -134,9 +147,43 @@ class Listener:
     def _speech(self, now):
         while not self.vad.empty():
             segment = self.vad.front
-            samples, start = segment.samples, segment.start
+            end = segment.start + len(segment.samples)
             self.vad.pop()
-            self.speech.take(now - (self.fed - start) / RATE, samples, self.behind)
+            start = max(self.done, segment.start - int(LEAD * RATE))
+            if start - self.done >= DOUBT * RATE:
+                self._missed(now, start)
+            samples = self._until(start, end)
+            if samples:
+                self.speech.take(now - (self.fed - start) / RATE, samples, self.behind,
+                                 lead=max(0, segment.start - start))
+
+    def _until(self, start, end):
+        """The sound from start to end. Everything up to there counts as dealt with."""
+        samples = self.recent[max(0, start - self.done):max(0, end - self.done)]
+        del self.recent[:max(0, end - self.done)]
+        self.done = max(self.done, end)
+        return samples
+
+    def _pause(self):
+        """The quietest moment of the last two seconds, to cut at."""
+        step, best = RATE // 10, None
+        for at in range(len(self.recent) - 2 * RATE, len(self.recent) - step, step):
+            loud = sum(s * s for s in self.recent[at:at + step:5])
+            if best is None or loud < best[0]:
+                best = (loud, at + step // 2)
+        return self.done + best[1]
+
+    def _missed(self, now, end):
+        """Sound that did not seem to be speech. Loud music hides speech from the detector, but not always
+        from the speech model, so let that have a look when it is quick enough."""
+        start = self.done
+        samples = self._until(start, end)
+        if len(samples) < DOUBT * RATE or self.behind > HURRY \
+                or (sum(s * s for s in samples[::7]) / (len(samples) / 7)) ** 0.5 < QUIET:
+            return
+        text = self.speech.words.glance(samples)
+        if text:
+            self.speech.take(now - (self.fed - start) / RATE, samples, self.behind, text)
 
     def _sounds(self, now):
         span, self.span = self.span, []
@@ -150,51 +197,98 @@ class Listener:
             self.report("sounds", at=now - SOUND_SPAN, names=names[:3])
 
 
-def _leave_with_parent(chunks, enough):
-    """The watcher holds our stdin open. When it goes, so do we.
+class Tap:
+    """Opens and shuts the sound. The models may still be loading while it is open."""
 
-    "n" means a new video. "d" means stop listening now, but finish what was heard."""
-    while True:
-        said = sys.stdin.buffer.read(1)
-        if not said:
-            break
-        if said == b"d":
-            enough.set()
-        chunks.put(LAST if said == b"d" else NEW)
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.shut = None        # set to end the stream that is open now
+        self.source = None
+
+    def open(self):
+        if self.shut:
+            return
+        try:
+            source = PulseSource()
+        except (hearing.HearingError, Missing) as error:
+            self.chunks.put((None, str(error)))
+            return
+        self.shut = threading.Event()
+        threading.Thread(target=self._capture, args=(source, self.shut), daemon=True).start()
+        hearing.report("listening")
+
+    def close(self):
+        if self.shut:
+            self.shut.set()
+            self.shut = None
+            return True
+        return False
+
+    def _capture(self, source, shut):
+        """Keep reading, so nothing is lost while words are being worked out."""
+        still = 0
+        try:
+            while not shut.is_set():
+                chunk = source.read()
+                still = 0 if any(chunk) else still + 1
+                if still * CHUNK >= STALE * RATE:
+                    still = 0
+                    source.open()
+                if not shut.is_set():
+                    self.chunks.put((time.time(), chunk))
+            source.close()
+            hearing.report("deaf")
+        except hearing.HearingError as error:
+            if not shut.is_set():
+                self.chunks.put((None, str(error)))
+            else:
+                hearing.report("deaf")
+
+
+def _obey(chunks, tap):
+    """Orders from the watcher, one per line. It holds our stdin open, so when it goes, so do we.
+
+    listen, hold: open or shut the sound. new: another video. change LANGUAGE: settings
+    changed. done: shut the sound, finish what was heard, and leave."""
+    for line in sys.stdin.buffer.raw:       # unbuffered, or leaving would wait for this thread
+        order, _, rest = line.decode("ascii", "replace").strip().partition(" ")
+        if order == "listen":
+            tap.open()
+        elif order == "hold":
+            if tap.close():
+                chunks.put(HOLD)
+        elif order == "new":
+            chunks.put(NEW)
+        elif order == "change":
+            chunks.put((CHANGE, rest))
+        elif order == "done":
+            tap.close()
+            chunks.put(LAST)
     os._exit(0)
 
 
-def _capture(source, chunks, enough):
-    """Keep reading, so nothing is lost while words are being worked out."""
-    still = 0
-    try:
-        while not enough.is_set():
-            chunk = source.read()
-            still = 0 if any(chunk) else still + 1
-            if still * CHUNK >= STALE * RATE:
-                still = 0
-                source.open()
-            if not enough.is_set():
-                chunks.put((time.time(), chunk))
-        source.close()
-    except hearing.HearingError as error:
-        chunks.put((None, str(error)))
+def choices(language):
+    """The settings, with the language this watch was started for."""
+    now = settings.load()
+    if language and language != "-":
+        now.update(language=language, speech="auto")
+    return now
 
 
-def listen(have, used=0):
-    chunks, enough = queue.Queue(), threading.Event()
-    threading.Thread(target=_leave_with_parent, args=(chunks, enough), daemon=True).start()
+def listen(have, used=0, language=""):
+    """Loads the models at once, but opens the sound only when told to."""
+    chunks = queue.Queue()
+    tap = Tap(chunks)
+    threading.Thread(target=_obey, args=(chunks, tap), daemon=True).start()
     try:
-        listener = Listener(have, settings.load(), used=used)
-        source = PulseSource()
+        listener = Listener(have, choices(language), used=used)
     except (hearing.HearingError, Missing) as error:
         hearing.report("failed", why=str(error))
         return 1
     except Exception as error:      # a broken engine must not look like silence
         hearing.report("failed", why=f"The speech engine did not start ({error}).")
         return 1
-    hearing.report("listening")
-    threading.Thread(target=_capture, args=(source, chunks, enough), daemon=True).start()
+    hearing.report("loaded")
     while True:
         got = chunks.get()
         if got is LAST:
@@ -204,15 +298,26 @@ def listen(have, used=0):
         if got is NEW:
             listener.speech.new_video()
             continue
+        if got is HOLD:
+            listener.finish()
+            continue
         at, chunk = got
+        if at is CHANGE:
+            listener.finish()
+            listener.speech.change(choices(chunk))
+            continue
         if at is None:
             hearing.report("failed", why=chunk)
             return 1
-        if chunks.qsize() > 600 and not enough.is_set():
+        if chunks.qsize() > 600 and tap.shut:
             # A minute behind: skip ahead rather than fall further back.
+            orders = []
             while chunks.qsize() > 10:
-                if chunks.get() is NEW:
-                    listener.speech.new_video()
+                item = chunks.get()
+                if not isinstance(item, tuple) or not isinstance(item[0], float):
+                    orders.append(item)
+            for order in orders:
+                chunks.put(order)
             hearing.report("skipped")
             continue
         listener.behind = time.time() - at

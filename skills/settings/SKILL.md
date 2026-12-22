@@ -1,6 +1,6 @@
 ---
 name: "settings"
-description: Show or change how Spectacles watches - which Claude model does the watching, how closely it looks at video, telling voices apart, language, which speech model, and how long the record is kept.
+description: Show or change how Spectacles watches - which Claude model does the watching, how closely it looks at video, telling voices apart, language, which speech model, the token table, and how long the record is kept.
 argument-hint: "[what to change]"
 disable-model-invocation: true
 allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/watch.py" settings *) Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/watch.py" settings)

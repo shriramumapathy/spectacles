@@ -55,6 +55,7 @@ DETAIL = {
 }
 MANY_CUTS = 6
 CALM = 20           # seconds without motion before film counts as over
+SHUT = 2            # seconds a listener gets to confirm that the sound is shut
 FINISH = 45         # most seconds to work out sound that was already heard
 LATE = 12           # seconds after which a line is marked as old
 TALKATIVE = 45      # seconds after a remark in which the helper is reminded of it
@@ -69,7 +70,7 @@ MOTION_SHARE, MOTION_SPAN, MOTION_ON, MOTION_OFF = 0.12, 8.0, 0.6, 0.15
 
 
 class Watcher:
-    def __init__(self, mode, every, sound=False):
+    def __init__(self, mode, every, sound=False, language=""):
         self.mode, self.every, self.sound = mode, every, sound      # every is None unless the user asked
         self.settings = settings.load()
         self.record = None              # opened with the first thing worth keeping
@@ -78,7 +79,11 @@ class Watcher:
         self.news = []                  # facts for the helper from the program itself
         self.greeted = False
         self.moved_at = 0.0             # when film last moved
-        self.ears_ready = False
+        self.language = language        # for this watch only, before the setting
+        self.transcript = None          # where Claude Code keeps count of its tokens
+        self.hears = False              # the listener was told to open the sound
+        self.ears_loaded = False
+        self.shut_by = None             # when a listener told to shut the sound must have done so
         self.finishing = []             # [process, buffer, deadline]: listeners working out what they already heard
         self.hasty = False              # the session is over, so nobody needs the last words
         self.waiting_for_ears = False
@@ -301,6 +306,8 @@ class Watcher:
             if now >= next_tick:
                 if self.finishing:
                     self._finish()
+                if self.shut_by and now > self.shut_by:
+                    self._drop_ears()       # it never confirmed, so make sure
                 self._tick(now)
                 took = time.monotonic() - now
                 pace = FILM_TICK if (self.rolling or self.mode == "video") and took < 0.08 else TICK
@@ -429,11 +436,7 @@ class Watcher:
             self.memory.forget()
             self.loop_told = False
             if self.ears:
-                try:
-                    self.ears.stdin.write(b"n")
-                    self.ears.stdin.flush()
-                except OSError:
-                    pass
+                self._order("new")
         else:
             return
         self._keep("title", text=title)
@@ -441,7 +444,7 @@ class Watcher:
     def _keep(self, kind, **data):
         """Add to the timeline."""
         if self.record is None:
-            self.record = Record(self.owner, self.settings["record"])
+            self.record = Record(self.owner, self.settings["record"], self.transcript)
             self.record.add("start", at=min(data.get("at") or time.time(), time.time()) - 0.01, text=f"{self.mode} mode, {'with' if self.sound else 'without'} sound")
         self.record.add(kind, **data)
 
@@ -777,22 +780,41 @@ class Watcher:
         process.stdout.close()
 
     def _tune(self):
-        """Run the listening process exactly when Claude may hear."""
-        want = bool(self.sound and self._watching() and not self.paused and self.running)
-        if want and not self.ears:
+        """Keep a listener loaded while sound is on. It opens the sound exactly when Claude may hear."""
+        need = bool(self.sound and self.running)
+        hear = bool(need and self._watching() and not self.paused)
+        if need and not self.ears:
             self.ears_buffer = b""
-            self.ears = self._child(["_listen", str(self.letters_used)])
-            self.ears_ready = False
-        elif not want and self.ears:
+            self.ears = self._child(["_listen", str(self.letters_used), self.language or "-"])
+            self.hears = self.ears_loaded = False
+            self.shut_by = None
+        if not need and self.ears:
             self._let_finish()
+        elif self.ears and hear != self.hears:
+            self.hears = hear
+            self.shut_by = None if hear else time.monotonic() + SHUT
+            self._order("listen" if hear else "hold")
+
+    def _order(self, words):
+        try:
+            self.ears.stdin.write(words.encode() + b"\n")
+            self.ears.stdin.flush()
+        except OSError:
+            pass                    # it is gone, which shows when it is read
+
+    def _drop_ears(self):
+        ears, self.ears, self.shut_by = self.ears, None, None
+        if ears:
+            self._end(ears)
+        self._tune()
 
     def _let_finish(self):
         """Stop listening at once, but let the listener work out what it already heard."""
-        ears, self.ears = self.ears, None
+        ears, self.ears, self.shut_by = self.ears, None, None
         try:
-            if not self.ears_ready or self.hasty:
+            if not self.hears or self.hasty:
                 raise OSError
-            ears.stdin.write(b"d")
+            ears.stdin.write(b"done\n")
             ears.stdin.flush()
             self.finishing.append([ears, self.ears_buffer, time.monotonic() + FINISH])
         except OSError:
@@ -847,9 +869,12 @@ class Watcher:
             self.heard.append((at, text, self.memory.heard_before(at, text), voice, piece))
         elif kind == "voices":
             self._new_letters(note["ids"])
-        elif kind == "listening":
-            self.ears_ready = True
-            if self.waiting_for_ears:
+        elif kind == "deaf":
+            if not self.hears:
+                self.shut_by = None
+        elif kind in ("loaded", "listening"):
+            self.ears_loaded = self.ears_loaded or kind == "loaded"
+            if self.waiting_for_ears and self.hears and self.ears_loaded:
                 self.waiting_for_ears = False
                 self.news.append("Sound is on now, so you also get what is said.")
         elif kind == "sounds":
@@ -961,6 +986,7 @@ class Watcher:
             if self.owner != request.get("session"):
                 self.record = None
             self.owner = request.get("session")
+            self.transcript = request.get("transcript") or self.transcript
             return {"ok": True}
         if do == "seen":
             if self.unseen and request.get("look", 0) >= self.unseen[0]:
@@ -1015,6 +1041,10 @@ class Watcher:
             self.sound = self.waiting_for_ears = bool(request["sound"])
             if not self.sound:
                 self.news.append("Sound is off now.")
+        if request.get("language") and request["language"] != self.language:
+            self.language = request["language"]
+            if self.ears:
+                self._order(f"change {self.language}")
         if mode in MODES:
             self.every = request.get("every") or (self.every if mode == self.mode else None)
             self.last_sent = None if mode == "interval" else self.last_sent
@@ -1035,15 +1065,19 @@ class Watcher:
         old, self.settings = self.settings, settings.load()
         if old["record"] != self.settings["record"]:
             self.record = None
-        if any(old[k] != self.settings[k] for k in ("voices", "mixups", "speech", "language")) and self.ears:
-            self._let_finish()
+        if any(old[k] != self.settings[k] for k in ("speech", "language")):
+            self.language = ""              # the latest wish counts
+        if old["voices"] != self.settings["voices"] and self.ears:
+            self._let_finish()              # that takes another model
             self._tune()
+        elif any(old[k] != self.settings[k] for k in ("mixups", "speech", "language")) and self.ears:
+            self._order("change -")
         return {"ok": True}
 
     def _status(self):
         return {"ok": True, "state": self.frame.state, "mode": self.mode, "every": self.every or EVERY.get(self.mode, 0) * (
                     DETAIL[self.settings["detail"]]["pace"] if self.mode == "video" else 1),
-                "sound": self.sound, "looks": self.looks, "width": self.width, "height": self.height}
+                "sound": self.sound, "loading": bool(self.ears and not self.ears_loaded), "looks": self.looks, "width": self.width, "height": self.height}
 
     # teardown
 
@@ -1081,7 +1115,9 @@ class Watcher:
             self.setup = None
             reason += " (the sound download was cut short, so it starts over next time)"
         if self.listener:
-            self._say(f"ended: {reason}, after {self.looks} look{'' if self.looks == 1 else 's'}")
+            self._say(f"ended: {reason}, after {self.looks} look{'' if self.looks == 1 else 's'}"
+                      + (". Token breakdown wanted" if self.record and self.record.on and self.settings["usage"] == "on"
+                         else ""))
         if self.server:
             self.server.close()
             shutil.rmtree(runtime.frames(), ignore_errors=True)
@@ -1113,11 +1149,12 @@ class Watcher:
         self._cleanup(self.reason)
 
 
-def serve(mode, every, sound, tell):
+def serve(mode, every, sound, language, tell):
     """Run a watcher. tell(dict) reports once: ready, cancelled or error."""
-    watcher = Watcher(mode, every, sound)
+    watcher = Watcher(mode, every, sound, language)
     told = False
     try:
+        watcher._tune()        # load the speech models while the user picks a box
         watcher.open()
         tell({"ready": True, "width": watcher.width, "height": watcher.height,
               "every": watcher._status()["every"],

@@ -8,6 +8,7 @@ from . import hearing
 
 RATE = 16000
 EUROPEAN = set("bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro ru sk sl es sv uk".split())
+MARKED = ("european", "hindi", "tamil")         # models that say when each word was spoken
 CHECK = 5               # seconds of speech that are enough to tell the language
 RECHECK = 60            # seconds of speech between checks of the language
 ROOM = 3_000_000        # kB of free memory needed to keep both models loaded
@@ -33,6 +34,28 @@ def script(text):
             name = unicodedata.name(char, "?").split()[0]
             count[name] = count.get(name, 0) + 1
     return max(count, key=count.get) if count else None
+
+
+def unlooped(text):
+    """Without the loops a Whisper model falls into under music: the same few words over and over.
+
+    What is left is empty when the loop was most of it, because then the rest is seldom right either."""
+    words = text.split()
+    out, at, looped = [], 0, 0
+    while at < len(words):
+        for size in range(1, 5):
+            unit, times = [w.strip(".,!?\u0964").lower() for w in words[at:at + size]], 1
+            while [w.strip(".,!?\u0964").lower() for w in words[at + times * size:at + (times + 1) * size]] == unit:
+                times += 1
+            if times >= 4:
+                out += words[at:at + size]
+                at += times * size
+                looped += times * size
+                break
+        else:
+            out.append(words[at])
+            at += 1
+    return "" if looped * 2 > len(words) else " ".join(out)
 
 
 class Alphabet:
@@ -227,24 +250,41 @@ class Words:
     """Turns speech into text, with the model that suits the language."""
 
     def __init__(self, so, have, speech="auto", language="auto"):
-        self.so, self.language = so, language
+        self.so, self.have = so, have
         self.models = {}
-        self.tight = False                      # too little memory to keep both models
+        self.tight = False                      # too little memory to keep several models
+        self.choose(speech, language)
+
+    def choose(self, speech, language):
+        """Settle on a model, or on listening for the language first. Loaded models are kept if still of use."""
+        have = self.have
+        if language != getattr(self, "language", language):
+            self.models.pop("world", None)      # it is loaded for one language
+        self.language = language
         self.pick = speech if speech in have else None
         if not self.pick and language != "auto":
-            want = "european" if language in EUROPEAN else "world"
-            self.pick = want if want in have else None
-        if not self.pick and not ("european" in have and "world" in have):
-            self.pick = have[0]
+            self.pick = self._best(language)
+        if not self.pick and not ("world" in have and len(have) > 1):
+            self.pick = have[0]                 # only the world model can tell languages apart
         self.fixed = self.pick is not None      # nothing to choose between
+        self.quick = have[0]                    # for when there is no time to listen for the language
         self.both = "european" in have and "world" in have
         self.marks = []                         # (seconds, piece of a word) of the last text, if known
         self.new = False                        # another video began, so check soon
         self.used = None                        # the model behind the last text
         self.doubt = 0
         self.spoken = 0.0                       # seconds since the language was last checked
-        for name in [self.pick] if self.pick else ["world", "european"]:
+        first = [self.pick] if self.pick else ["world", self.quick]
+        for name in set(self.models) - set(first):
+            del self.models[name]
+        for name in first:
             self.model(name)                    # load now, not in the middle of the first sentence
+
+    def _best(self, language):
+        """The model for a language, or None if there is none for it."""
+        own = hearing.OWN.get(language)
+        wanted = ("european", "world") if language in EUROPEAN else (own, "world")
+        return next((name for name in wanted if name in self.have), None)
 
     def model(self, name):
         if name not in self.models:
@@ -267,6 +307,9 @@ class Words:
                 encoder=part(name, "encoder.int8.onnx"), decoder=part(name, "decoder.int8.onnx"),
                 joiner=part(name, "joiner.int8.onnx"), tokens=part(name, "tokens.txt"),
                 model_type="nemo_transducer", num_threads=2)
+        if name in hearing.FILES:
+            return make.from_nemo_ctc(model=part(name, "model.int8.onnx"), tokens=part(name, "tokens.txt"),
+                                      num_threads=2)
         size = "small" if name == "world" else "base"
         return make.from_whisper(
             encoder=part(name, f"{size}-encoder.int8.onnx"), decoder=part(name, f"{size}-decoder.int8.onnx"),
@@ -278,8 +321,22 @@ class Words:
         stream.accept_waveform(RATE, samples)
         self.model(name).decode_stream(stream)
         result, self.used = stream.result, name
-        self.marks = list(zip(result.timestamps, result.tokens)) if name == "european" else []
-        return " ".join(result.text.split()), (result.lang or "").strip("<|>")
+        self.marks = list(zip(result.timestamps, result.tokens)) if name in MARKED else []
+        text = " ".join(result.text.split())
+        if name in ("world", "any"):
+            text = unlooped(text)
+        elif name in hearing.FILES and len(text) < 2:
+            text = ""               # a stray letter, which is what these make of music
+        return text, (result.lang or "").strip("<|>")
+
+    def glance(self, samples):
+        """The words in a stretch that is probably no speech, or "" if there are none worth having.
+
+        Only the models that stay silent when nobody speaks can do this. Whisper makes things up."""
+        if self.pick not in MARKED:
+            return ""
+        text = self.run(self.pick, samples)[0]
+        return text if len(text.split()) > 2 and sum(c.isalpha() for c in text) >= 8 else ""
 
     def recheck(self):
         """Something changed, so listen for the language again."""
@@ -294,19 +351,20 @@ class Words:
             return self.run(self.pick, samples)[0]
         self.spoken += length
         if hurry and not self.pick:
-            return self.run("european", samples)[0]
+            return self.run(self.quick, samples)[0]
         # With little memory, swapping models takes too long to do it as a routine.
         due = self.spoken >= (RECHECK * 10 if self.tight else RECHECK)
         if self.pick and (hurry or not due or length < (1.5 if self.new else 3)):
             return self.run(self.pick, samples)[0]
         # The language shows within a few seconds, and this model is slow.
         _words, language = self.run("world", samples[:CHECK * RATE])
-        best = "european" if language in EUROPEAN else "world"
+        # Spoken Hindi and Urdu are hard to tell apart, and end up here as either.
+        best = self._best("hi" if language == "ur" and "hindi" in self.have else language) or "world"
         self.new = False
         if self.pick is None:
             # Music can make a short line look foreign, so the slower model has to win twice.
-            self.doubt += best == "world"
-            if length >= 1.5 and (best == "european" or self.doubt >= 2):
+            self.doubt += best != self.quick
+            if length >= 1.5 and (best == self.quick or self.doubt >= 2):
                 self.pick, self.doubt, self.spoken = best, 0, 0.0
             return self.run(best, samples)[0]
         if best == self.pick:
@@ -335,6 +393,11 @@ class Speech:
         self.alphabet = Alphabet(settings["language"]) if settings["mixups"] == "on" else None
         self.voices = Voices(so, used) if settings["voices"] == "on" and hearing.can_tell_voices() else None
 
+    def change(self, settings):
+        """New settings, without loading everything again."""
+        self.words.choose(settings["speech"], settings["language"])
+        self.alphabet = Alphabet(settings["language"]) if settings["mixups"] == "on" else None
+
     def new_video(self):
         self.words.recheck()
         if self.voices:
@@ -356,24 +419,31 @@ class Speech:
                 out.append((start, end, number))
         return out
 
+    def _checked(self):
+        """The world model is used for mixed languages, where a change of alphabet is normal. The models
+        for one language know only its own."""
+        return self.alphabet and self.words.used not in ("world",) + tuple(hearing.FILES)
+
     def _text(self, samples, hurry):
         """The words, after a second try if they came out in an odd alphabet."""
         text = self.words.text(samples, hurry)
-        if not hurry and self.alphabet and self.words.used != "world" and self.alphabet.odd(text):
+        if not hurry and self._checked() and self.alphabet.odd(text):
             second = self.words.again(samples)
             if second and (not self.alphabet.odd(second) or script(second) != script(text)):
                 return second
         return text
 
-    def take(self, at, samples, behind=0.0):
-        """at is when it was spoken. behind is how many seconds late we are."""
+    def take(self, at, samples, behind=0.0, text=None, lead=0):
+        """at is when it was spoken. behind is how many seconds late we are. text is there if already known. lead is
+        how many samples at the start may hold a first sound, but are no use for telling the voice."""
         hurry = behind > HURRY
-        text = self._text(samples, hurry)
+        text = text or self._text(samples, hurry)
         marks = self.words.marks
         if not self.voices:
             turns = [(0, len(samples), None)]
         else:
-            turns = self._turns(at, samples, [(0, samples)] if hurry else self.voices.split(samples))
+            turns = self._turns(at, samples, [(lead + start, piece) for start, piece in (
+                [(0, samples[lead:])] if hurry else self.voices.split(samples[lead:]))])
         if len(turns) > 1 and marks:
             # Hear it as a whole, then hand out the words by their times. Pieces are heard less well.
             texts = share(marks, [start / RATE for start, _end, _number in turns])
@@ -403,8 +473,7 @@ class Speech:
             self.correct(changed)
 
     def _pass_on(self, item, text):
-        # The world model is used for mixed languages, where a change of alphabet is normal.
-        ready = self.alphabet.settle(item, text) if self.alphabet and self.words.used != "world" else [item]
+        ready = self.alphabet.settle(item, text) if self._checked() else [item]
         for one in ready:
             self.say(one or {"at": time.time(), "text": "(one line was not clear)", "voice": ""})
 

@@ -16,6 +16,7 @@ MOST = 500_000_000      # bytes of pictures before the oldest are dropped
 WEEK = 7 * 86400
 DAY = 86400
 PAGE = 24000            # characters printed at once
+USAGE, TRANSCRIPT = "usage.json", "transcript"      # what a watch cost, and where Claude Code counted it
 STILL = re.compile(r"[0-9]{14}-[0-9]{4,}\.png")
 
 
@@ -60,7 +61,7 @@ def end_session(session, keep):
 class Record:
     """Writes the timeline. With keep "off" it does nothing."""
 
-    def __init__(self, session, keep):
+    def __init__(self, session, keep, transcript=None):
         self.on = keep != "off"
         self.size = 0
         self.pictures = []
@@ -72,6 +73,8 @@ class Record:
         os.chmod(folder(), 0o700)
         with open(os.path.join(folder(), "session"), "w", encoding="utf-8") as file:
             file.write(session or "")
+        with open(os.path.join(folder(), TRANSCRIPT), "w", encoding="utf-8") as file:
+            file.write(transcript or "")
         if keep == "week":
             self._drop_old()
         for name in sorted(os.listdir(folder())):
@@ -84,6 +87,9 @@ class Record:
             path = os.path.join(folder(), name)
             if STILL.fullmatch(name) and os.path.getmtime(path) < since:
                 os.unlink(path)
+        spent = [w for w in usages() if w["start"] >= since]
+        with open(os.path.join(folder(), USAGE), "w", encoding="utf-8") as file:
+            json.dump(spent, file)
         with open(os.path.join(folder(), "timeline.jsonl"), "w", encoding="utf-8") as file:
             file.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in kept)
 
@@ -129,6 +135,15 @@ class Record:
                 os.unlink(path)
         except OSError:
             pass
+
+
+def usages():
+    """The token counts on record, oldest first."""
+    try:
+        with open(os.path.join(folder(), USAGE), encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return []
 
 
 def wait(most=50):

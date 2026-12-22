@@ -22,6 +22,8 @@ from . import SLUG
 VERSION = "2.0.4"
 PYPI = "https://files.pythonhosted.org/packages/"
 MODELS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+INDIAN = ("https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/"
+          "9721eb71eea141fae0982cfcdb9dd2e3d4953c4a/")
 
 # sherpa-onnx (Apache 2.0), by Python version and processor.
 ENGINE = {
@@ -102,9 +104,17 @@ PARTS = {
         "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
         ("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")),
 }
-MB = {"engine": 27, "voice": 1, "sounds": 19, "speakers": 29, "european": 488, "world": 639}
+# AI4Bharat IndicConformer, MIT. Each is two plain files: (path, fingerprint).
+_TOKENS = ("tokens.txt", "ee60967630213f31951817ac8b402b92ec18cce80718a24a49b388e56672dfb2")
+FILES = {
+    "hindi": (("hi/model.int8.onnx", "915c71e04dd7e5378a4057fdebb252b3a587188e4e99db6d7ce0909ad5ad05fa"), _TOKENS),
+    "tamil": (("ta/model.int8.onnx", "abb7b59d706b8d27ba3fb5e5e3db7671c9e1a09bf7bc6122de507c60030e65fb"), _TOKENS),
+}
+OWN = {"hi": "hindi", "ta": "tamil"}        # languages with a model of their own
+MB = {"engine": 27, "voice": 1, "sounds": 19, "speakers": 29, "european": 488, "world": 639, "hindi": 198,
+      "tamil": 198}
 EVERYONE = ("voice", "sounds", "speakers")
-LANGUAGES = ("european", "world")
+LANGUAGES = ("european", "world", "hindi", "tamil")
 OLD = ("english", "any")    # models from version 0.2, still used until replaced
 
 
@@ -261,9 +271,15 @@ def install(language, say=print, progress=lambda percent: None):
         for name in EVERYONE + (language,):
             if os.path.isdir(part(name)):
                 continue
-            path, digest, wanted = PARTS[name]
             say(f"Getting the {'speech' if name in LANGUAGES else name} model...")
             made, file = os.path.join(work, name), os.path.join(work, "download")
+            if name in FILES:
+                os.mkdir(made)
+                for path, digest in FILES[name]:
+                    _fetch(INDIAN + path, digest, os.path.join(made, os.path.basename(path)), count)
+                _put(made, name)
+                continue
+            path, digest, wanted = PARTS[name]
             _fetch(MODELS + path, digest, file, count)
             if wanted:
                 _unpack(file, wanted, made)
@@ -285,4 +301,5 @@ def remove():
 
 def report(kind, **data):
     """One line of JSON from the listening process to the watcher."""
-    print(json.dumps(dict(data, kind=kind)), flush=True)
+    sys.stdout.write(json.dumps(dict(data, kind=kind)) + "\n")     # in one piece, as several threads report
+    sys.stdout.flush()

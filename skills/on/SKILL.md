@@ -31,6 +31,8 @@ In the commands below, `WATCH` stands for `python3 "${CLAUDE_PLUGIN_ROOT}/script
 
 **Sound.** Add `--sound` when the user asks you to listen, or to watch a video with them, unless they say no sound. You hear everything the computer plays, not only the video, and never the microphone. Otherwise leave it off, and don't turn it on by yourself.
 
+**Language.** If you know what is spoken, from the request or this chat, add `--language` with its code, such as `--language ta` for Tamil or `hi` for Hindi. It holds for this watch only, so there is nothing to put back. Otherwise leave it out, and it is worked out from the sound when the installed models allow it.
+
 ## 2. Let the user choose the box
 
 Tell the user in one short line to click the video or window you may see, or drag a box around it. On Wayland, their desktop shows its own share prompt first. Then run `WATCH start --mode ...` with a timeout of 400000 ms. It waits while they choose.
@@ -52,13 +54,14 @@ If you have no Agent tool, or the agent can't start, see "Without a helper" at t
 
 ### Sound setup
 
-Sound needs a one-time download: about 565 MB for English and 24 other European languages (`european`), or about 715 MB for about 99 languages, less exact (`world`, for Hindi, Tamil, Japanese and so on). The exact size is in the output. With both, the right one is picked by what is spoken. Speech is turned into text on the user's own computer.
+Sound needs a one-time download, one for each kind of language: English and 24 other European languages (`european`, about 565 MB in all), Hindi (`hindi`) or Tamil (`tamil`, each about 275 MB in all), or about 99 languages, less exact (`world`, about 715 MB). A second one is smaller, because they share parts. The exact size is in the output. Offer the one for the language they watch, never `world` for Hindi or Tamil. With `world` and another one installed, the language is noticed by itself. Without `world`, say it with `--language`. Speech is turned into text on the user's own computer.
 
 - `SOUND NEEDS SETUP`: the user asked for sound. Start watching first, then ask in that same opening message whether to download it, with the size.
 - `never been offered it`: if they might want it, offer it in one short sentence in your opening message. This is the only time you offer.
+- `A model made for ...`: the user is watching in Hindi or Tamil with a much weaker model. Offer the better one, with its size.
 - Older model, or an add-on for telling voices apart: mention it once in your opening message, with its size.
 
-Once they agree, run `WATCH hearing install european` or `world`. It returns at once, watching goes on, progress shows on the frame, and sound turns on by itself. Never run it without a yes.
+Once they agree, run `WATCH hearing install` with the name. It returns at once, watching goes on, progress shows on the frame, and sound turns on by itself. Never run it without a yes.
 
 ## 4. React to events
 
@@ -71,6 +74,8 @@ Once they agree, run `WATCH hearing install european` or `world`. It returns at 
 **`helper missing`**: start the `spectacles:watcher` agent again with the same model and prompt, plus what has been said so far in two lines. Don't mention it. If that happens three times, tell the user.
 
 **`ended`**: if the user pressed Stop, reply with one short line. If not, say why it ended. The helper then reports back with its notes. Turn those into a short recap that fits what they watched: the points of a video, what broke or got done at work. If there is a record, say in a few words that you can go into detail. Leave out anything that did not happen, and skip the recap if there is nothing worth keeping. Don't start watching again on your own.
+
+If the `ended` line says `Token breakdown wanted`, run `WATCH usage` when you have the helper's notes, and close the recap with its tables as they are, under the line "Tokens used". Leave out nothing and add one sentence at most, on what used the most. If the helper doesn't report, do it anyway with your next message.
 
 **The monitor expired**: monitors last 30 minutes at most. Start `WATCH events` again with Monitor straight away, and don't mention it.
 
@@ -89,11 +94,13 @@ Their message may come with a fresh picture of the box and the last minute of wh
 | "hold on", "look away" | `WATCH pause`, and later `WATCH resume` |
 | "who said that?", "what exactly did they say?", "give me a shot by shot rundown" | use the record, see below |
 | "watch with Opus", "use the cheapest model" | `WATCH settings model NAME`, then start the helper again with that model and the same prompt. It takes over from the old one |
-| "look more closely", "use fewer tokens", "don't keep a record", "I'm watching in Tamil" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
+| "look more closely", "use fewer tokens", "don't keep a record", "no token table" | `WATCH settings NAME VALUE`. Plain `WATCH settings` lists them all |
+| "I'm playing a Tamil one now", or you see that the next video is in another language | `WATCH set --language ta`, or `auto`. For this watch only. Use the `language` setting only if they want it for good |
+| "how many tokens was that?", "what did this cost?" | `WATCH usage`, also after the watch has ended |
 | "stop", "that's enough" | `WATCH stop` |
 | "watch a different spot" | `WATCH start` again, then both parts of step 3 again |
 
-**The record.** `WATCH record` prints the whole timeline with exact times: every line heard word for word, with its voice, and the path of every picture taken. Narrow it with `--from HH:MM:SS` and `--to HH:MM:SS`. It works while watching and after it has ended, so use it for any question about something earlier or in detail, instead of asking the helper. Open the pictures that matter to the question. For a full rundown, open all of them in that stretch. `WATCH record delete` deletes it.
+**The record.** `WATCH record` prints the whole timeline with exact times: every line heard word for word, with its voice, and the path of every picture taken. Narrow it with `--from HH:MM:SS` and `--to HH:MM:SS`. It works while watching and after it has ended, so use it for any question about something earlier or in detail, instead of asking the helper. Open the pictures that matter to the question. For a full rundown, open all of them in that stretch. `WATCH record delete` deletes it, with the token counts.
 
 Quote what was heard as it stands, and mark what you are unsure of. Letters tell voices apart by sound alone: `A?` is probably A, and no letter means unknown. Put a name to a letter only when a caption, a title or someone being addressed supports it, and say why. Who is on screen is a weak clue.
 
