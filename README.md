@@ -16,7 +16,7 @@ Draw a box on your screen. Claude watches what's inside it and comments in your 
 In Claude Code:
 
 ```
-/plugin marketplace add <owner>/spectacles
+/plugin marketplace add shriramumapathy/spectacles
 /plugin install spectacles@spectacles
 ```
 
