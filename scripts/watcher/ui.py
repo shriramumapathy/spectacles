@@ -490,6 +490,8 @@ class Frame:
         inside = min(clamp(self.tab_rect, self.box)[2:]) > 0
         fold = (inside and self.state == self.LIVE and not self.hovered and not self.ask.rect
                 and not self.note and now - self.touched > self.FOLD)
+        with open("/tmp/tester/fold", "a") as f:
+            print(round(now, 2), fold, dict(inside=inside, state=self.state, hovered=self.hovered, ask=self.ask.rect, note=self.note, idle=round(now - self.touched, 2), tab=self.tab_rect, box=self.box, real=self.dp.rect(self.tab[0])), file=f)
         if fold != self.folded:
             self.folded = fold
             self._shape()
@@ -653,6 +655,8 @@ class Frame:
     def handle(self, event):
         """Returns "toggle", "stop" or ("ask", question) when the user did something."""
         win = event.any.window
+        with open("/tmp/tester/fold", "a") as f:
+            print("event", event.type, win, self.tab[0], list(event.pad)[5:12], file=f)
         if event.type == X.EXPOSE:
             if win == self.caption.win:
                 self._draw_caption()

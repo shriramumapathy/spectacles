@@ -7,7 +7,7 @@ case "$ID" in
     export DEBIAN_FRONTEND=noninteractive; apt-get update -qq
     get="apt-get install -y -qq --no-install-recommends"
     tools="python3 ca-certificates xvfb xdotool openbox wmctrl ffmpeg x11-xserver-utils x11-utils fonts-dejavu-core
-           sway xwayland xdg-desktop-portal pipewire pipewire-bin dbus dbus-daemon" ;;
+           sway xwayland xdg-desktop-portal pipewire pipewire-bin gstreamer1.0-tools dbus dbus-daemon" ;;
   fedora)
     get="dnf install -y -q --setopt=install_weak_deps=False"
     tools="python3 xorg-x11-server-Xvfb xdotool openbox wmctrl ffmpeg-free xsetroot xprop dejavu-sans-fonts

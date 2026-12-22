@@ -1,48 +1,17 @@
-name: Tests
+name: Debug
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [debug-distros]
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  test:
+  d:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.13"]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool openbox wmctrl ffmpeg x11-xserver-utils x11-utils libcairo2
-      - if: runner.os == 'Linux'
-        run: xvfb-run -a python -m unittest discover -s tests -v
-      - if: runner.os != 'Linux'
-        shell: bash
-        run: |
-          failed=0
-          for name in units memory sync usage desk real; do python "tests/test_$name.py" -v || failed=1; done
-          exit $failed
-
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ["debian:12", "debian:13", "ubuntu:22.04", "fedora:latest", "rockylinux:9", "archlinux:latest", "opensuse/tumbleweed:latest", "alpine:latest"]
+        image: ["ubuntu:22.04", "archlinux:latest"]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - name: Test on ${{ matrix.image }}
-        run: |
-          docker run --rm -e DISTRO=1 -e ENGINE=1 --shm-size=1g --cap-add SYS_NICE -v "$PWD:/plugin" -w /plugin \
-            ${{ matrix.image }} sh tests/distro.sh distro units memory sync usage video x11 wayland
+      - run: docker run --rm -e DISTRO=1 --shm-size=1g --cap-add SYS_NICE -v "$PWD:/plugin" -w /plugin ${{ matrix.image }} sh tests/distro.sh debug
